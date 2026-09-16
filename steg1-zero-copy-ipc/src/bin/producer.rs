@@ -11,33 +11,37 @@ fn main() -> io::Result<()> {
     let shm_name = CString::new(SHM_NAME).expect("SHM_NAME innehåller en ogiltig nolbyte");
     let sem_name = CString::new(SEM_NAME).expect("SEM_NAME innehåller en ogiltig nolbyte");
 
-    // Städa bort eventuella kvarlämningar från en tidigare, avbruten
-    // körning så att vi alltid startar från ett känt, rent tillstånd.
-    // Felen här ignoreras medvetet (resurserna finns troligen inte).
-    unsafe {
-        libc::shm_unlink(shm_name.as_ptr());
-        libc::sem_unlink(sem_name.as_ptr());
-    }
-
-    // Skapa det delade minnesobjektet. O_EXCL garanterar att vi får ett
-    // fräscht objekt (i kombination med unlink ovan).
-    let fd = unsafe {
-        libc::shm_open(
-            shm_name.as_ptr(),
-            libc::O_CREAT | libc::O_EXCL | libc::O_RDWR,
-            0o600,
-        )
-    };
+    // Ingen O_EXCL och ingen unlink-vid-start: flock-låset nedan avgör om
+    // en annan Producer-instans redan äger resursen, istället för att tyst
+    // unlink:a och återskapa dess namnrymd under den (vilket tidigare
+    // kunde få en redan körande Producer/Consumer-session att bli
+    // oåtkomlig utan felmeddelande).
+    let fd = unsafe { libc::shm_open(shm_name.as_ptr(), libc::O_CREAT | libc::O_RDWR, 0o600) };
     if fd < 0 {
         return Err(io::Error::last_os_error());
+    }
+
+    // Exklusivt, icke-blockerande lås på shm-filbeskrivaren. Kärnan
+    // släpper det automatiskt om innehavaren dör - av vilken anledning
+    // som helst, inklusive SIGKILL - så återhämtning efter en krasch
+    // kräver ingen separat unlink-vid-start-logik.
+    if unsafe { libc::flock(fd, libc::LOCK_EX | libc::LOCK_NB) } != 0 {
+        let err = io::Error::last_os_error();
+        unsafe { libc::close(fd) };
+        if err.raw_os_error() == Some(libc::EWOULDBLOCK) {
+            eprintln!(
+                "[Producer] En annan Producer-instans kör redan (kunde inte låsa delat minne). Avbryter."
+            );
+        }
+        return Err(err);
     }
 
     // Storleken måste anges explicit innan blocket kan mappas in.
     if unsafe { libc::ftruncate(fd, SHM_SIZE as libc::off_t) } != 0 {
         let err = io::Error::last_os_error();
         unsafe {
-            libc::close(fd);
             libc::shm_unlink(shm_name.as_ptr());
+            libc::close(fd);
         }
         return Err(err);
     }
@@ -52,16 +56,20 @@ fn main() -> io::Result<()> {
             0,
         )
     };
-    // Filbeskrivaren behövs inte längre efter en lyckad mmap.
-    unsafe { libc::close(fd) };
     if addr == libc::MAP_FAILED {
         let err = io::Error::last_os_error();
-        unsafe { libc::shm_unlink(shm_name.as_ptr()) };
+        unsafe {
+            libc::shm_unlink(shm_name.as_ptr());
+            libc::close(fd);
+        }
         return Err(err);
     }
+    // fd hålls öppen (till skillnad från tidigare): flock-låset är knutet
+    // till open file description och skulle annars släppas i förtid.
 
-    // Namngiven semafor, initialt värde 0: Consumer blockerar i sem_wait
-    // tills Producer postar (sem_post) nedan.
+    // Nu skyddade av flock-låset: säkert att unlink:a och återskapa
+    // semaforen utan att en annan Producer-instans kan störa oss.
+    unsafe { libc::sem_unlink(sem_name.as_ptr()) };
     let sem = unsafe {
         libc::sem_open(
             sem_name.as_ptr(),
@@ -75,6 +83,7 @@ fn main() -> io::Result<()> {
         unsafe {
             libc::munmap(addr, SHM_SIZE);
             libc::shm_unlink(shm_name.as_ptr());
+            libc::close(fd);
         }
         return Err(err);
     }
@@ -97,7 +106,7 @@ fn main() -> io::Result<()> {
     // ingen ytterligare synkronisering krävs.
     if unsafe { libc::sem_post(sem) } != 0 {
         let err = io::Error::last_os_error();
-        cleanup(addr, sem, &shm_name, &sem_name);
+        cleanup(fd, addr, sem, &shm_name, &sem_name);
         return Err(err);
     }
     println!("[Producer] Signal skickad till Consumer (sem_post).");
@@ -106,17 +115,25 @@ fn main() -> io::Result<()> {
     let mut input = String::new();
     io::stdin().read_line(&mut input)?;
 
-    cleanup(addr, sem, &shm_name, &sem_name);
+    cleanup(fd, addr, sem, &shm_name, &sem_name);
     println!("[Producer] Delat minne och semafor borttagna.");
 
     Ok(())
 }
 
-fn cleanup(addr: *mut libc::c_void, sem: *mut libc::sem_t, shm_name: &CString, sem_name: &CString) {
+fn cleanup(
+    fd: libc::c_int,
+    addr: *mut libc::c_void,
+    sem: *mut libc::sem_t,
+    shm_name: &CString,
+    sem_name: &CString,
+) {
     unsafe {
         libc::munmap(addr, SHM_SIZE);
         libc::sem_close(sem);
         libc::sem_unlink(sem_name.as_ptr());
         libc::shm_unlink(shm_name.as_ptr());
+        // close() släpper flock-låset automatiskt.
+        libc::close(fd);
     }
 }

@@ -1,10 +1,12 @@
 //! Consumer för zero-copy-mätningen. Ansluter till det redan skapade
 //! delade minnet och kör `iterations + 1` varv (varv 0 är Producers
 //! ouppvärmda warm-up - Consumer deltar i samma antal handslag men bryr
-//! sig inte om vilket varv det är): vänta på data (sem_wait), validera
-//! första/sista värdet, skicka kvittens (sem_post).
+//! sig inte om vilket varv det är): vänta på data (sem_wait, med
+//! timeout), validera första/sista värdet, skicka kvittens (sem_post).
 
-use aegis_benchmarking::{expected_value, parse_args, SEM_ACK_NAME, SEM_READY_NAME, SHM_NAME};
+use aegis_benchmarking::{
+    expected_value, parse_args, sem_wait_with_timeout, SEM_ACK_NAME, SEM_READY_NAME, SHM_NAME,
+};
 use std::ffi::CString;
 use std::io;
 use std::ptr;
@@ -21,6 +23,29 @@ fn main() -> io::Result<()> {
     if fd < 0 {
         eprintln!("[shm_consumer] Kunde inte öppna delat minne. Har Producer startats först?");
         return Err(io::Error::last_os_error());
+    }
+
+    // Verifiera den FAKTISKA storleken Producer allokerade innan mmap:
+    // om denna Consumer startades med ett annat array_len än Producer
+    // (t.ex. vid manuell körning med felmatchade argument) ger en blind
+    // mmap + åtkomst ett Bus error (SIGBUS) istället för ett rent fel.
+    let mut stat: libc::stat = unsafe { std::mem::zeroed() };
+    if unsafe { libc::fstat(fd, &mut stat) } != 0 {
+        let err = io::Error::last_os_error();
+        unsafe { libc::close(fd) };
+        return Err(err);
+    }
+    let actual_size = stat.st_size as usize;
+    if actual_size != shm_size {
+        unsafe { libc::close(fd) };
+        eprintln!(
+            "[shm_consumer] Storleksmissmatch: Producer allokerade {} bytes, denna Consumer förväntar sig {} bytes (array_len={}). Kontrollera att Producer och Consumer startas med samma array_len.",
+            actual_size, shm_size, array_len
+        );
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "shm-storlek matchar inte array_len",
+        ));
     }
 
     let addr = unsafe {
@@ -50,7 +75,15 @@ fn main() -> io::Result<()> {
     let mut mismatches = 0u32;
 
     for _ in 0..=iterations {
-        unsafe { libc::sem_wait(sem_ready) };
+        if let Err(err) = unsafe { sem_wait_with_timeout(sem_ready, "Producer") } {
+            eprintln!("[shm_consumer] {}", err);
+            unsafe {
+                libc::sem_close(sem_ready);
+                libc::sem_close(sem_ack);
+                libc::munmap(addr, shm_size);
+            }
+            return Err(err);
+        }
 
         if shared[0] != expected_value(0) || shared[array_len - 1] != expected_value(array_len - 1)
         {

@@ -46,13 +46,30 @@ fn run_method(
         .spawn()?;
 
     let mut latencies = Vec::with_capacity(iterations);
-    for _ in 0..iterations {
+    for i in 0..iterations {
         line.clear();
-        producer_stdout.read_line(&mut line)?;
-        let nanos: u64 = line
-            .trim()
-            .parse()
-            .unwrap_or_else(|_| panic!("kunde inte tolka latensrad: {:?}", line));
+        let bytes_read = producer_stdout.read_line(&mut line)?;
+        if bytes_read == 0 {
+            // Producer avslutade tidigt (kraschade, eller fick timeout när
+            // Consumer inte svarade) - stdout tog slut innan alla varv
+            // rapporterats. Reap:a Consumer (den kan sitta i sin egen
+            // timeout) innan vi ger upp, så vi inte lämnar en zombie kvar.
+            let status = producer.wait()?;
+            let _ = consumer.wait();
+            return Err(io::Error::new(
+                io::ErrorKind::UnexpectedEof,
+                format!(
+                    "{} avslutade oväntat efter {} av {} varv (status: {}). Se felmeddelandet ovan.",
+                    producer_bin, i, iterations, status
+                ),
+            ));
+        }
+        let nanos: u64 = line.trim().parse().map_err(|_| {
+            io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!("kunde inte tolka latensrad från {}: {:?}", producer_bin, line),
+            )
+        })?;
         latencies.push(Duration::from_nanos(nanos));
     }
 

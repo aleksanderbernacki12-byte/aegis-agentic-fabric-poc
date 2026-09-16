@@ -8,12 +8,54 @@
 //! kompileringskonstanter) så att samma fyra binärer kan återanvändas för
 //! alla payload-storlekar i benchmark-sviten.
 
+use std::io;
 use std::time::Duration;
 
 pub const SHM_NAME: &str = "/aegis_bench_shm";
 pub const SEM_READY_NAME: &str = "/aegis_bench_sem_ready";
 pub const SEM_ACK_NAME: &str = "/aegis_bench_sem_ack";
 pub const TCP_ADDR: &str = "127.0.0.1:9002";
+
+/// Hur länge en sida väntar på motpartens sem_post innan den ger upp.
+/// Långt över den faktiska varvtiden vid alla payload-storlekar
+/// (millisekunder till tiotals millisekunder) men kort nog att inte hänga
+/// operatören i onödan om motparten har kraschat.
+pub const SEM_TIMEOUT_SECS: i64 = 10;
+
+/// `sem_wait` med en absolut deadline: om motparten (Producer/Consumer)
+/// har kraschat eller blivit dödad utan att posta, väntar en vanlig
+/// `sem_wait` annars för evigt utan felmeddelande. Se fyndet i README/docs
+/// om varför det är farligt - TCP upptäcker en död motpart automatiskt
+/// (ECONNRESET), en semafor gör det inte.
+///
+/// # Safety
+/// `sem` måste vara en giltig, icke-null pekare till en semafor öppnad med
+/// `sem_open`, som fortfarande lever (inte `sem_close`:ad) vid anropet.
+pub unsafe fn sem_wait_with_timeout(sem: *mut libc::sem_t, peer: &str) -> io::Result<()> {
+    let mut deadline = libc::timespec {
+        tv_sec: 0,
+        tv_nsec: 0,
+    };
+    if unsafe { libc::clock_gettime(libc::CLOCK_REALTIME, &mut deadline) } != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    deadline.tv_sec += SEM_TIMEOUT_SECS;
+
+    if unsafe { libc::sem_timedwait(sem, &deadline) } != 0 {
+        let err = io::Error::last_os_error();
+        if err.raw_os_error() == Some(libc::ETIMEDOUT) {
+            return Err(io::Error::new(
+                io::ErrorKind::TimedOut,
+                format!(
+                    "Timeout efter {}s: {} svarade inte - kraschad eller för långsam?",
+                    SEM_TIMEOUT_SECS, peer
+                ),
+            ));
+        }
+        return Err(err);
+    }
+    Ok(())
+}
 
 pub struct PayloadSize {
     pub label: &'static str,
@@ -55,21 +97,12 @@ pub fn payload_sizes() -> Vec<PayloadSize> {
 /// Tolkar en `f64`-slice som rå bytes utan att konvertera element för
 /// element - se motsvarande förklaring i Steg 2.
 pub fn as_bytes(values: &[f64]) -> &[u8] {
-    unsafe {
-        std::slice::from_raw_parts(
-            values.as_ptr() as *const u8,
-            values.len() * std::mem::size_of::<f64>(),
-        )
-    }
+    unsafe { std::slice::from_raw_parts(values.as_ptr() as *const u8, std::mem::size_of_val(values)) }
 }
 
 pub fn as_bytes_mut(values: &mut [f64]) -> &mut [u8] {
-    unsafe {
-        std::slice::from_raw_parts_mut(
-            values.as_mut_ptr() as *mut u8,
-            values.len() * std::mem::size_of::<f64>(),
-        )
-    }
+    let len = std::mem::size_of_val(values);
+    unsafe { std::slice::from_raw_parts_mut(values.as_mut_ptr() as *mut u8, len) }
 }
 
 /// Deterministiskt testmönster, samma som i Steg 1 och 2, så Consumer kan

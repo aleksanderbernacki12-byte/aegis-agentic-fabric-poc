@@ -3,13 +3,16 @@
 //! ouppvärmd warm-up som inte mäts - den värmer upp sidtabeller/fysiska
 //! sidor för det färska mmap-blocket så page faults inte snedvrider de
 //! riktiga mätningarna, särskilt viktigt vid stora payloads med få varv).
-//! Varje mätt varv: skriv data -> sem_post (redo) -> sem_wait (ack).
+//! Varje mätt varv: skriv data -> sem_post (redo) -> sem_wait (ack), med
+//! en absolut timeout på väntan (se `sem_wait_with_timeout`).
 //!
 //! Skriver "READY" till stdout när uppsättningen är klar, och skriver
 //! sedan ut alla uppmätta latenser (nanosekunder, en per rad) när loopen
 //! är klar - benchmark-orkestratorn läser båda delarna.
 
-use aegis_benchmarking::{expected_value, parse_args, SEM_ACK_NAME, SEM_READY_NAME, SHM_NAME};
+use aegis_benchmarking::{
+    expected_value, parse_args, sem_wait_with_timeout, SEM_ACK_NAME, SEM_READY_NAME, SHM_NAME,
+};
 use std::ffi::CString;
 use std::io::{self, Write};
 use std::ptr;
@@ -23,29 +26,36 @@ fn main() -> io::Result<()> {
     let sem_ready_name = CString::new(SEM_READY_NAME).unwrap();
     let sem_ack_name = CString::new(SEM_ACK_NAME).unwrap();
 
-    // Städa bort kvarlämningar från en tidigare, avbruten körning.
-    unsafe {
-        libc::shm_unlink(shm_name.as_ptr());
-        libc::sem_unlink(sem_ready_name.as_ptr());
-        libc::sem_unlink(sem_ack_name.as_ptr());
-    }
-
-    let fd = unsafe {
-        libc::shm_open(
-            shm_name.as_ptr(),
-            libc::O_CREAT | libc::O_EXCL | libc::O_RDWR,
-            0o600,
-        )
-    };
+    // Ingen O_EXCL och ingen unlink-vid-start här: se flock-låset nedan,
+    // som är den faktiska mekanismen för att avgöra "kör en annan Producer
+    // redan?" kontra "detta är en återanvänd resurs efter en krasch?".
+    let fd = unsafe { libc::shm_open(shm_name.as_ptr(), libc::O_CREAT | libc::O_RDWR, 0o600) };
     if fd < 0 {
         return Err(io::Error::last_os_error());
+    }
+
+    // Exklusivt, icke-blockerande lås på shm-filbeskrivaren. Upptäcker om
+    // en annan Producer-instans redan äger resursen istället för att (som
+    // tidigare) tyst unlink:a och återskapa dess namnrymd under den.
+    // Kärnan släpper låset automatiskt om innehavaren dör - av vilken
+    // anledning som helst, inklusive SIGKILL - så återhämtning efter en
+    // krasch kräver ingen separat unlink-vid-start-logik.
+    if unsafe { libc::flock(fd, libc::LOCK_EX | libc::LOCK_NB) } != 0 {
+        let err = io::Error::last_os_error();
+        unsafe { libc::close(fd) };
+        if err.raw_os_error() == Some(libc::EWOULDBLOCK) {
+            eprintln!(
+                "[Producer] En annan Producer-instans kör redan (kunde inte låsa delat minne). Avbryter."
+            );
+        }
+        return Err(err);
     }
 
     if unsafe { libc::ftruncate(fd, shm_size as libc::off_t) } != 0 {
         let err = io::Error::last_os_error();
         unsafe {
-            libc::close(fd);
             libc::shm_unlink(shm_name.as_ptr());
+            libc::close(fd);
         }
         return Err(err);
     }
@@ -60,13 +70,24 @@ fn main() -> io::Result<()> {
             0,
         )
     };
-    unsafe { libc::close(fd) };
     if addr == libc::MAP_FAILED {
         let err = io::Error::last_os_error();
-        unsafe { libc::shm_unlink(shm_name.as_ptr()) };
+        unsafe {
+            libc::shm_unlink(shm_name.as_ptr());
+            libc::close(fd);
+        }
         return Err(err);
     }
+    // OBS: fd hålls öppen (till skillnad från tidigare, då den stängdes
+    // direkt efter mmap) - flock-låset är knutet till open file
+    // description, och skulle annars släppas i förtid.
 
+    // Nu skyddade av flock-låset: säkert att unlink:a och återskapa
+    // semaforerna utan att en annan Producer-instans kan störa oss.
+    unsafe {
+        libc::sem_unlink(sem_ready_name.as_ptr());
+        libc::sem_unlink(sem_ack_name.as_ptr());
+    }
     let sem_ready = unsafe {
         libc::sem_open(
             sem_ready_name.as_ptr(),
@@ -83,17 +104,20 @@ fn main() -> io::Result<()> {
             0u32,
         )
     };
+    let res = ShmResources {
+        fd,
+        addr,
+        shm_size,
+        sem_ready,
+        sem_ack,
+        shm_name: &shm_name,
+        sem_ready_name: &sem_ready_name,
+        sem_ack_name: &sem_ack_name,
+    };
+
     if sem_ready.is_null() || sem_ack.is_null() {
         let err = io::Error::last_os_error();
-        cleanup(
-            addr,
-            shm_size,
-            sem_ready,
-            sem_ack,
-            &shm_name,
-            &sem_ready_name,
-            &sem_ack_name,
-        );
+        cleanup(&res);
         return Err(err);
     }
 
@@ -106,26 +130,28 @@ fn main() -> io::Result<()> {
     for i in 0..=iterations {
         let start = Instant::now();
 
-        for j in 0..array_len {
-            shared[j] = expected_value(j);
+        for (j, slot) in shared.iter_mut().enumerate() {
+            *slot = expected_value(j);
         }
-        unsafe { libc::sem_post(sem_ready) };
-        unsafe { libc::sem_wait(sem_ack) };
+
+        if unsafe { libc::sem_post(sem_ready) } != 0 {
+            let err = io::Error::last_os_error();
+            cleanup(&res);
+            return Err(err);
+        }
+
+        if let Err(err) = unsafe { sem_wait_with_timeout(sem_ack, "Consumer") } {
+            eprintln!("[Producer] {}", err);
+            cleanup(&res);
+            return Err(err);
+        }
 
         if i > 0 {
             latencies.push(start.elapsed());
         }
     }
 
-    cleanup(
-        addr,
-        shm_size,
-        sem_ready,
-        sem_ack,
-        &shm_name,
-        &sem_ready_name,
-        &sem_ack_name,
-    );
+    cleanup(&res);
 
     let mut out = io::stdout().lock();
     for latency in &latencies {
@@ -135,25 +161,30 @@ fn main() -> io::Result<()> {
     Ok(())
 }
 
-fn cleanup(
+struct ShmResources<'a> {
+    fd: libc::c_int,
     addr: *mut libc::c_void,
     shm_size: usize,
     sem_ready: *mut libc::sem_t,
     sem_ack: *mut libc::sem_t,
-    shm_name: &CString,
-    sem_ready_name: &CString,
-    sem_ack_name: &CString,
-) {
+    shm_name: &'a CString,
+    sem_ready_name: &'a CString,
+    sem_ack_name: &'a CString,
+}
+
+fn cleanup(res: &ShmResources) {
     unsafe {
-        libc::munmap(addr, shm_size);
-        if !sem_ready.is_null() {
-            libc::sem_close(sem_ready);
+        libc::munmap(res.addr, res.shm_size);
+        if !res.sem_ready.is_null() {
+            libc::sem_close(res.sem_ready);
         }
-        if !sem_ack.is_null() {
-            libc::sem_close(sem_ack);
+        if !res.sem_ack.is_null() {
+            libc::sem_close(res.sem_ack);
         }
-        libc::sem_unlink(sem_ready_name.as_ptr());
-        libc::sem_unlink(sem_ack_name.as_ptr());
-        libc::shm_unlink(shm_name.as_ptr());
+        libc::sem_unlink(res.sem_ready_name.as_ptr());
+        libc::sem_unlink(res.sem_ack_name.as_ptr());
+        libc::shm_unlink(res.shm_name.as_ptr());
+        // close() släpper flock-låset automatiskt.
+        libc::close(res.fd);
     }
 }

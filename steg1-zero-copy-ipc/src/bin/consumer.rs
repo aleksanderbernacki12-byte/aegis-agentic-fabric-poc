@@ -3,7 +3,7 @@
 //! är redo, och läser sedan av första och sista värdet direkt ur det
 //! delade minnet - utan kopiering eller deserialisering.
 
-use aegis_shm_poc::{SharedData, ARRAY_LEN, SEM_NAME, SHM_NAME, SHM_SIZE};
+use aegis_shm_poc::{sem_wait_with_timeout, SharedData, ARRAY_LEN, SEM_NAME, SHM_NAME, SHM_SIZE};
 use std::ffi::CString;
 use std::io;
 use std::ptr;
@@ -44,9 +44,9 @@ fn main() -> io::Result<()> {
         return Err(err);
     }
 
-    println!("[Consumer] Väntar på att Producer ska bli klar (sem_wait, blockerande)...");
-    if unsafe { libc::sem_wait(sem) } != 0 {
-        let err = io::Error::last_os_error();
+    println!("[Consumer] Väntar på att Producer ska bli klar (sem_wait, med timeout)...");
+    if let Err(err) = unsafe { sem_wait_with_timeout(sem, "Producer") } {
+        eprintln!("[Consumer] {}", err);
         unsafe {
             libc::sem_close(sem);
             libc::munmap(addr, SHM_SIZE);

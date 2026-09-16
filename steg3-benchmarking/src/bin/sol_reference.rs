@@ -23,14 +23,14 @@ fn bench_size(array_len: usize, iterations: usize) -> f64 {
     let mut buf = vec![0.0f64; array_len];
 
     // Ouppvärmd warm-up, samma princip som i shm_producer.rs.
-    for j in 0..array_len {
-        buf[j] = j as f64 * 1.5;
+    for (j, slot) in buf.iter_mut().enumerate() {
+        *slot = j as f64 * 1.5;
     }
 
     let start = Instant::now();
     for _ in 0..iterations {
-        for j in 0..array_len {
-            buf[j] = j as f64 * 1.5;
+        for (j, slot) in buf.iter_mut().enumerate() {
+            *slot = j as f64 * 1.5;
         }
     }
     let elapsed = start.elapsed();

@@ -12,6 +12,7 @@ Zero-copy IPC via delat minne för AI-agent-kommunikation, benchmarkat mot en tr
 | [steg2-tcp-baseline/](steg2-tcp-baseline/) | Samma logik över TCP (loopback), rå binär serialisering, `TCP_NODELAY` |
 | [steg3-benchmarking/](steg3-benchmarking/) | Automatiserad benchmark-svit: Zero-Copy vs TCP över 4 payload-storlekar (800 KB–500 MB), plus en Speed-of-Light-referens |
 | [docs/speed-of-light-analysis.md](docs/speed-of-light-analysis.md) | Fullständig metodik, rådata, SOL-analys och kända begränsningar |
+| [docs/robustness-findings.md](docs/robustness-findings.md) | Stresstestning: krascher, race conditions, felaktig indata — fynd, åtgärder och verifiering |
 
 ## Resultat i korthet
 
@@ -23,6 +24,14 @@ Zero-copy IPC via delat minne för AI-agent-kommunikation, benchmarkat mot en tr
 | 500 MB | 14,4× | 87,3 % |
 
 Full metodik och begränsningar (virtualiserad testmiljö, p99-brus vid 500 MB, m.m.) i [docs/speed-of-light-analysis.md](docs/speed-of-light-analysis.md).
+
+## Robusthet
+
+Stresstestat mot krascher och race conditions 2026-09-16 (se [docs/robustness-findings.md](docs/robustness-findings.md) för fullständig reproduktion och verifiering):
+
+- **Timeout på alla semaforväntningar** (`sem_wait_with_timeout`, 10 s) — om motparten kraschar mitt i en överföring får processen ett tydligt fel istället för att hänga för evigt.
+- **`flock`-baserat ägarskap** av det delade minnet — en andra Producer-instans som råkar startas medan en första fortfarande kör vägras nu med ett tydligt fel, istället för att tyst ta över namnrymden.
+- **Storlekskontroll (`fstat`) innan `mmap`** i steg 3 — felmatchad `array_len` mellan Producer och Consumer ger ett rent fel istället för ett `Bus error`.
 
 ## Bygga och köra
 
