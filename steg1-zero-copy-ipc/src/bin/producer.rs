@@ -37,8 +37,18 @@ fn main() -> io::Result<()> {
     }
 
     // Storleken måste anges explicit innan blocket kan mappas in.
-    if unsafe { libc::ftruncate(fd, SHM_SIZE as libc::off_t) } != 0 {
-        let err = io::Error::last_os_error();
+    // posix_fallocate (inte ftruncate) allokerar blocken direkt och felar
+    // med ENOSPC om /dev/shm inte räcker - annars dyker felet upp som
+    // SIGBUS först vid skrivningen. Returnerar errno direkt.
+    let rc = unsafe { libc::posix_fallocate(fd, 0, SHM_SIZE as libc::off_t) };
+    if rc != 0 {
+        let err = io::Error::from_raw_os_error(rc);
+        if rc == libc::ENOSPC {
+            eprintln!(
+                "[Producer] Inte plats för {} bytes i /dev/shm. Öka den (docker: --shm-size=1g) eller kör med --ipc=host.",
+                SHM_SIZE
+            );
+        }
         unsafe {
             libc::shm_unlink(shm_name.as_ptr());
             libc::close(fd);

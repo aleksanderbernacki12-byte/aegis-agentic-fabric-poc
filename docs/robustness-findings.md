@@ -5,6 +5,10 @@
 
 Alla fynd nedan reproducerades empiriskt i en Linux-container innan de åtgärdades, och alla åtgärder verifierades genom att köra om exakt samma scenario efteråt.
 
+Dokumentet innehåller två testomgångar: **omgång 1** (krascher, race conditions, felaktiga argument) och **omgång 2** (stillastående motpart, heltalsspill, resursgränser, samt granskning av omgång 1:s egna fixar).
+
+# Omgång 1
+
 ## 1. Kritiskt: zero-copy-vägen hängde för evigt om motparten dog
 
 **Reproduktion:** startade `shm_producer` (100 MB payload, 2000 varv) och `shm_consumer`, dödade Consumer hårt (`SIGKILL`) ~20 ms in. Producer satt kvar i `sem_wait` i minst 29 sekunder utan framsteg, inget felmeddelande, ingen timeout.
@@ -43,8 +47,59 @@ Redan känt och förväntat (ingen kod kan köras efter SIGKILL). Löst av flock
 
 `cargo clippy --all-targets` kördes på alla tre projekt och samtliga varningar åtgärdades: manuell storleksberäkning (`values.len() * size_of::<f64>()` → `size_of_val(values)`), indexbaserade loopar (`for j in 0..n { arr[j] = ... }` → `for (j, slot) in arr.iter_mut().enumerate()`), samt en `unsafe fn`-märkning som clippy krävde för den nya `sem_wait_with_timeout` (tar en rå pekare). Alla tre projekt bygger och kör clippy helt utan varningar.
 
+# Omgång 2
+
+Andra testomgången riktades mot klasser som omgång 1 inte täckte: en motpart som *står stilla* i stället för att dö, heltalsspill i storleksberäkningar, resursgränser i miljön, samt en granskning av omgång 1:s egna fixar.
+
+## 5. Kritiskt: TCP-vägen hängde för evigt om motparten FRÖS (inte dog)
+
+Omgång 1 drog slutsatsen att "TCP misslyckas snyggt medan delat minne hänger". **Den slutsatsen var ofullständig**, och eftersom bara shm-vägen fick timeout blev TCP-vägen kvar med en obegränsad hängning.
+
+**Reproduktion:** startade `tcp_producer`/`tcp_consumer` (100 MB payload) och frös Consumer med `SIGSTOP` i stället för att döda den. Producer blockerade i `write_all` när socket-buffertarna fyllts: **noll CPU-ticks på 6 sekunder** (`utime+stime` oförändrad), processtatus `S`, `wchan = wait_woken`. Efter `SIGCONT` på Consumer återupptogs arbetet direkt (651 → 786 ticks på 4 s), vilket bekräftar att det var ren flödeskontroll och inte en krasch.
+
+**Rotorsak:** TCP upptäcker en *död* motpart (kärnan skickar RST), men har ingen tidsgräns för en motpart som bara slutar läsa — swap-storm, schemaläggningssvält, en pausad process eller en deadlock i motparten räcker.
+
+**Åtgärd:** `set_read_timeout`/`set_write_timeout` (`IO_TIMEOUT_SECS = 10`) på alla TCP-strömmar i steg 2 och steg 3.
+
+**Verifierat:** samma frysningsscenario efter fixen → Producer avslutade efter ~10 s med `Error: Os { code: 11, kind: WouldBlock }` i stället för att hänga.
+
+## 6. Allvarligt: heltalsspill gav "lyckade" körningar med fabricerade siffror
+
+**Reproduktion:** `shm_producer 2305843009213693953 3` (2^61+1). `array_len * 8` spiller över `usize` och wrappar tyst till **8 bytes** — bekräftat med `ls -l /dev/shm` (objektet blev 8 bytes). Ingen krasch: slice-iteratorns slutpekare wrappar på samma sätt, så skrivloopen skrev ett enda element och gick vidare.
+
+Med en matchande Consumer rapporterade verktyget **framgång**: Producer skrev latenser (5 500 ns för vad den trodde var 2,3 exabyte, dvs. en genomströmning på ~10^18 MB/s), och Consumer avslutade med **exit-kod 0**. För ett mätverktyg är det värre än en krasch — siffrorna ser giltiga ut.
+
+**Åtgärd:** `parse_args()` avvisar nu `array_len == 0`, `iterations == 0` och varje `array_len` vars bytestorlek inte ryms i `usize` (`checked_mul`), med ett tydligt felmeddelande.
+
+**Verifierat:** alla tre fallen ger nu `[fel] array_len måste vara > 0 och array_len * 8 får inte spilla över usize (fick …)` respektive `[fel] iterations måste vara > 0`, exit-kod 1.
+
+## 7. Allvarligt: valideringsfel påverkade inte exit-koden
+
+Upptäckt som bieffekt av fynd 6: Consumer skrev `VARNING: 4 av 4 varv hade valideringsfel` men avslutade ändå med **exit-kod 0**, så orkestratorn hade accepterat och rapporterat siffror från en överföring där datan bevisligen inte kom fram.
+
+**Åtgärd:** både `shm_consumer` och `tcp_consumer` returnerar nu `InvalidData` vid minst ett valideringsfel, vilket ger exit-kod 1 och får orkestratorn att avbryta.
+
+**Verifiering:** ändringen är en tidig `return Err(...)` i stället för enbart en utskrift, och är verifierad genom kodgranskning plus kompilering — inte genom en egen reproduktion, eftersom det inte går att framkalla äkta dataförvanskning mitt i en överföring på beställning nu när spill-vägen (fynd 6) är stängd.
+
+## 8. Miljöfälla: SIGBUS mot en liten `/dev/shm`
+
+**Reproduktion:** körde 100 MB-payloaden i en **standardcontainer utan `--ipc=host`**, där `/dev/shm` bara är 64 MB. `ftruncate` lyckades (tmpfs tillåter att storleken deklareras), `mmap` lyckades, och processen dog med `Bus error` vid första skrivningen bortom kapaciteten — efter att redan ha skrivit `READY`.
+
+Vår egen dokumentation råkar undvika det genom att rekommendera `--ipc=host` (som ger VM:ens större `/dev/shm`), men vem som helst som kör en vanlig container eller CI-jobb träffar det utan användbar diagnostik.
+
+**Åtgärd:** `posix_fallocate` i stället för `ftruncate` i båda Producer-binärerna. Den allokerar blocken direkt och felar med `ENOSPC` vid uppsättningen, i stället för att skjuta upp felet till en SIGBUS vid skrivningen.
+
+**Verifierat:** samma 64 MB-container efter fixen → `[Producer] Inte plats för 100000000 bytes i /dev/shm. Öka den (docker: --shm-size=1g) eller kör med --ipc=host.` + `Error: Os { code: 28, kind: StorageFull }`. Inget SIGBUS.
+
+## 9. Negativt resultat: timeout-fixen från omgång 1 är signalrobust
+
+`sem_timedwait` kan enligt POSIX returnera `EINTR`, och min fix från omgång 1 behandlar allt utom `ETIMEDOUT` som ett hårt fel — vilket skulle avbryta en benchmark på en spurios signal. Testade genom att skicka `SIGSTOP` + `SIGCONT` till en Producer som satt i `sem_timedwait`: **ingen `EINTR`**, väntan återupptogs korrekt och timeouten löpte ut som den skulle.
+
+Kvarstående teoretisk risk: signaler med en installerad hanterare (t.ex. `SIGPROF` under en profilerare) kan fortfarande ge `EINTR`. Inte åtgärdat, eftersom binärerna inte installerar några egna hanterare och det inte gick att framkalla i praktiken.
+
 ## Vad som INTE åtgärdades
 
 - **p99-brus vid 500 MB** (få mätta varv ger ett osäkert percentilestimat) - bekräftat i [speed-of-light-analysis.md](speed-of-light-analysis.md), medvetet oförändrat på uttrycklig begäran.
-- **Ingen låsning i steg 2 (TCP)** - onödigt: TCP upptäcker redan en död motpart via kärnan (se fynd 1).
+- **`accept()` har ingen tidsgräns** - om Consumer aldrig startar väntar `tcp_producer` för evigt på en anslutning. Nåbart bara om orkestratorn inte startar sin Consumer (den gör det alltid direkt efter `READY`), och `TcpListener` i std saknar en accept-timeout, så det hade krävt icke-blockerande socket + egen pollning. Medvetet oförändrat, men det är den sista obegränsade väntan som finns kvar.
+- **Ingen låsning i steg 2 (TCP)** - portbindningen är i praktiken låset: en andra instans får `EADDRINUSE`.
 - **Ingen skydd mot att två helt separata `benchmark`-körningar delar samma hårdkodade shm/TCP-namn/port samtidigt** - flock-fixen förhindrar att de korrumperar varandra (den ena vägras start), men de kan fortfarande inte köra parallellt mot varandra. Inte ett problem för avsett bruk (en benchmark-körning i taget), men värt att känna till.

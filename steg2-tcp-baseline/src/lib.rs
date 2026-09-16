@@ -5,6 +5,11 @@
 pub const ARRAY_LEN: usize = 100_000;
 pub const ADDR: &str = "127.0.0.1:9001";
 
+/// Timeout på TCP-läsning och -skrivning. TCP upptäcker bara en DÖD
+/// motpart (via RST), inte en som står stilla: en fryst motpart fyller
+/// socket-buffertarna och får annars `write_all` att blockera för evigt.
+pub const IO_TIMEOUT_SECS: u64 = 10;
+
 /// Tolkar en `f64`-slice som rå bytes utan att konvertera element för
 /// element - en enda `write_all` kan då skicka hela bufferten i ett svep.
 /// Korrekt här eftersom Producer och Consumer körs på samma maskin/

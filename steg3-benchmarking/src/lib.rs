@@ -22,6 +22,13 @@ pub const TCP_ADDR: &str = "127.0.0.1:9002";
 /// operatören i onödan om motparten har kraschat.
 pub const SEM_TIMEOUT_SECS: i64 = 10;
 
+/// Timeout på TCP-läsning och -skrivning. Samma resonemang som
+/// `SEM_TIMEOUT_SECS`: TCP upptäcker bara en DÖD motpart (via RST), inte
+/// en som står stilla. En fryst Consumer (SIGSTOP, swap-storm,
+/// schemaläggningssvält) fyller socket-buffertarna och får annars
+/// `write_all` att blockera för evigt, utan felmeddelande.
+pub const IO_TIMEOUT_SECS: u64 = 10;
+
 /// `sem_wait` med en absolut deadline: om motparten (Producer/Consumer)
 /// har kraschat eller blivit dödad utan att posta, väntar en vanlig
 /// `sem_wait` annars för evigt utan felmeddelande. Se fyndet i README/docs
@@ -121,6 +128,25 @@ pub fn parse_args() -> (usize, usize) {
     }
     let array_len: usize = args[1].parse().expect("array_len måste vara ett heltal");
     let iterations: usize = args[2].parse().expect("iterations måste vara ett heltal");
+
+    // Ett array_len vars bytestorlek spiller över usize ger annars en tyst
+    // wrappad (alldeles för liten) allokering, plus en slice vars längd
+    // inte motsvarar minnet bakom den. Resultatet blir inte en krasch utan
+    // något värre för ett mätverktyg: en "lyckad" körning som rapporterar
+    // fabricerade siffror.
+    if array_len == 0 || array_len.checked_mul(std::mem::size_of::<f64>()).is_none() {
+        eprintln!(
+            "[fel] array_len måste vara > 0 och array_len * {} får inte spilla över usize (fick {}).",
+            std::mem::size_of::<f64>(),
+            array_len
+        );
+        std::process::exit(1);
+    }
+    if iterations == 0 {
+        eprintln!("[fel] iterations måste vara > 0.");
+        std::process::exit(1);
+    }
+
     (array_len, iterations)
 }
 

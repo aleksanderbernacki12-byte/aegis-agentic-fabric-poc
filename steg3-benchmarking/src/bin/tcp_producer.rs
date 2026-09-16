@@ -3,10 +3,10 @@
 //! (varv 0 är en ouppvärmd warm-up, se shm_producer.rs för motivering):
 //! skicka hela bufferten -> vänta på en 1-byte-kvittens.
 
-use aegis_benchmarking::{as_bytes, expected_value, parse_args, TCP_ADDR};
+use aegis_benchmarking::{as_bytes, expected_value, parse_args, IO_TIMEOUT_SECS, TCP_ADDR};
 use std::io::{self, Read, Write};
 use std::net::TcpListener;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 fn main() -> io::Result<()> {
     let (array_len, iterations) = parse_args();
@@ -18,6 +18,12 @@ fn main() -> io::Result<()> {
 
     let (mut stream, _) = listener.accept()?;
     stream.set_nodelay(true)?;
+    // Utan dessa blockerar write_all för evigt om Consumer fryser (inte
+    // dör) - socket-buffertarna fylls och flödeskontrollen har ingen
+    // egen tidsgräns.
+    let timeout = Some(Duration::from_secs(IO_TIMEOUT_SECS));
+    stream.set_read_timeout(timeout)?;
+    stream.set_write_timeout(timeout)?;
 
     let bytes = as_bytes(&values);
     let mut ack = [0u8; 1];

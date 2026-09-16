@@ -3,11 +3,12 @@
 //! emot bufferten, validera första/sista värdet, skicka en 1-byte-
 //! kvittens tillbaka på samma socket.
 
-use aegis_benchmarking::{as_bytes_mut, expected_value, parse_args, TCP_ADDR};
-use std::io::{Read, Write};
+use aegis_benchmarking::{as_bytes_mut, expected_value, parse_args, IO_TIMEOUT_SECS, TCP_ADDR};
+use std::io::{self, Read, Write};
 use std::net::TcpStream;
+use std::time::Duration;
 
-fn main() -> std::io::Result<()> {
+fn main() -> io::Result<()> {
     let (array_len, iterations) = parse_args();
 
     let mut stream = match TcpStream::connect(TCP_ADDR) {
@@ -18,6 +19,9 @@ fn main() -> std::io::Result<()> {
         }
     };
     stream.set_nodelay(true)?;
+    let timeout = Some(Duration::from_secs(IO_TIMEOUT_SECS));
+    stream.set_read_timeout(timeout)?;
+    stream.set_write_timeout(timeout)?;
 
     let mut values = vec![0.0f64; array_len];
     let mut mismatches = 0u32;
@@ -33,12 +37,18 @@ fn main() -> std::io::Result<()> {
         stream.write_all(&[1u8])?;
     }
 
+    // Samma resonemang som i shm_consumer: en körning där datan inte kom
+    // fram korrekt får inte rapporteras som lyckad.
     if mismatches > 0 {
         eprintln!(
-            "[tcp_consumer] VARNING: {} av {} varv hade valideringsfel.",
+            "[tcp_consumer] {} av {} varv hade valideringsfel - datan kom inte fram korrekt.",
             mismatches,
             iterations + 1
         );
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "validering misslyckades",
+        ));
     }
 
     Ok(())

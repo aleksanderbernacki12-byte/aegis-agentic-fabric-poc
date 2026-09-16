@@ -99,12 +99,19 @@ fn main() -> io::Result<()> {
         libc::munmap(addr, shm_size);
     }
 
+    // Ett mätvärde från en körning där datan inte kom fram korrekt är
+    // värdelöst - felet måste slå igenom som exit-kod, annars accepterar
+    // orkestratorn tyst siffror från en trasig överföring.
     if mismatches > 0 {
         eprintln!(
-            "[shm_consumer] VARNING: {} av {} varv hade valideringsfel.",
+            "[shm_consumer] {} av {} varv hade valideringsfel - datan kom inte fram korrekt.",
             mismatches,
             iterations + 1
         );
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "validering misslyckades",
+        ));
     }
 
     Ok(())

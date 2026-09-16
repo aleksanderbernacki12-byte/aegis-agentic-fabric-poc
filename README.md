@@ -27,11 +27,14 @@ Full metodik och begränsningar (virtualiserad testmiljö, p99-brus vid 500 MB, 
 
 ## Robusthet
 
-Stresstestat mot krascher och race conditions 2026-09-16 (se [docs/robustness-findings.md](docs/robustness-findings.md) för fullständig reproduktion och verifiering):
+Stresstestat i två omgångar 2026-09-16 (se [docs/robustness-findings.md](docs/robustness-findings.md) för fullständig reproduktion och verifiering av varje punkt):
 
-- **Timeout på alla semaforväntningar** (`sem_wait_with_timeout`, 10 s) — om motparten kraschar mitt i en överföring får processen ett tydligt fel istället för att hänga för evigt.
+- **Timeout på alla väntningar** — semaforer (`sem_timedwait`, 10 s) och TCP (`set_read_timeout`/`set_write_timeout`, 10 s). Täcker både en motpart som *dör* och en som *fryser*; den senare fick tidigare TCP-vägen att blockera för evigt utan felmeddelande.
 - **`flock`-baserat ägarskap** av det delade minnet — en andra Producer-instans som råkar startas medan en första fortfarande kör vägras nu med ett tydligt fel, istället för att tyst ta över namnrymden.
 - **Storlekskontroll (`fstat`) innan `mmap`** i steg 3 — felmatchad `array_len` mellan Producer och Consumer ger ett rent fel istället för ett `Bus error`.
+- **`posix_fallocate` istället för `ftruncate`** — utrymmesbrist i `/dev/shm` (t.ex. standardcontainerns 64 MB) upptäcks vid uppsättningen som `ENOSPC`, istället för som ett `Bus error` mitt i första skrivningen.
+- **Validerade argument** (`checked_mul`) — ett `array_len` vars bytestorlek spiller över `usize` gav tidigare tyst wrappad allokering och fabricerade mätresultat.
+- **Valideringsfel fäller körningen** — Consumer avslutar med felkod om datan inte kom fram korrekt, så orkestratorn inte rapporterar siffror från en trasig överföring.
 
 ## Bygga och köra
 

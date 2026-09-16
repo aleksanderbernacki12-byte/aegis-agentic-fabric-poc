@@ -2,9 +2,10 @@
 //! råa binära bufferten, deserialiserar den till ett `f64`-array och
 //! validerar första och sista värdet - på exakt samma sätt som i Steg 1.
 
-use aegis_tcp_baseline::{as_bytes_mut, ADDR, ARRAY_LEN};
+use aegis_tcp_baseline::{as_bytes_mut, ADDR, ARRAY_LEN, IO_TIMEOUT_SECS};
 use std::io::Read;
 use std::net::TcpStream;
+use std::time::Duration;
 
 fn main() -> std::io::Result<()> {
     println!("[Consumer] Ansluter till Producer på {}...", ADDR);
@@ -16,6 +17,9 @@ fn main() -> std::io::Result<()> {
         }
     };
     stream.set_nodelay(true)?;
+    let timeout = Some(Duration::from_secs(IO_TIMEOUT_SECS));
+    stream.set_read_timeout(timeout)?;
+    stream.set_write_timeout(timeout)?;
 
     let mut values = vec![0.0f64; ARRAY_LEN];
     stream.read_exact(as_bytes_mut(&mut values))?;
