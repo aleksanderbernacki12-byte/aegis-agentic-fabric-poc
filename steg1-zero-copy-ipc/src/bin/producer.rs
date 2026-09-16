@@ -1,0 +1,122 @@
+//! Process A (Producer): skapar ett POSIX-delat minnesblock, skriver
+//! 100 000 flyttal till det och signalerar via en namngiven semafor
+//! när datan är redo att läsas av Consumer.
+
+use aegis_shm_poc::{SharedData, ARRAY_LEN, SEM_NAME, SHM_NAME, SHM_SIZE};
+use std::ffi::CString;
+use std::io;
+use std::ptr;
+
+fn main() -> io::Result<()> {
+    let shm_name = CString::new(SHM_NAME).expect("SHM_NAME innehåller en ogiltig nolbyte");
+    let sem_name = CString::new(SEM_NAME).expect("SEM_NAME innehåller en ogiltig nolbyte");
+
+    // Städa bort eventuella kvarlämningar från en tidigare, avbruten
+    // körning så att vi alltid startar från ett känt, rent tillstånd.
+    // Felen här ignoreras medvetet (resurserna finns troligen inte).
+    unsafe {
+        libc::shm_unlink(shm_name.as_ptr());
+        libc::sem_unlink(sem_name.as_ptr());
+    }
+
+    // Skapa det delade minnesobjektet. O_EXCL garanterar att vi får ett
+    // fräscht objekt (i kombination med unlink ovan).
+    let fd = unsafe {
+        libc::shm_open(
+            shm_name.as_ptr(),
+            libc::O_CREAT | libc::O_EXCL | libc::O_RDWR,
+            0o600,
+        )
+    };
+    if fd < 0 {
+        return Err(io::Error::last_os_error());
+    }
+
+    // Storleken måste anges explicit innan blocket kan mappas in.
+    if unsafe { libc::ftruncate(fd, SHM_SIZE as libc::off_t) } != 0 {
+        let err = io::Error::last_os_error();
+        unsafe {
+            libc::close(fd);
+            libc::shm_unlink(shm_name.as_ptr());
+        }
+        return Err(err);
+    }
+
+    let addr = unsafe {
+        libc::mmap(
+            ptr::null_mut(),
+            SHM_SIZE,
+            libc::PROT_READ | libc::PROT_WRITE,
+            libc::MAP_SHARED,
+            fd,
+            0,
+        )
+    };
+    // Filbeskrivaren behövs inte längre efter en lyckad mmap.
+    unsafe { libc::close(fd) };
+    if addr == libc::MAP_FAILED {
+        let err = io::Error::last_os_error();
+        unsafe { libc::shm_unlink(shm_name.as_ptr()) };
+        return Err(err);
+    }
+
+    // Namngiven semafor, initialt värde 0: Consumer blockerar i sem_wait
+    // tills Producer postar (sem_post) nedan.
+    let sem = unsafe {
+        libc::sem_open(
+            sem_name.as_ptr(),
+            libc::O_CREAT | libc::O_EXCL,
+            0o600u32,
+            0u32,
+        )
+    };
+    if sem.is_null() {
+        let err = io::Error::last_os_error();
+        unsafe {
+            libc::munmap(addr, SHM_SIZE);
+            libc::shm_unlink(shm_name.as_ptr());
+        }
+        return Err(err);
+    }
+
+    let shared = unsafe { &mut *(addr as *mut SharedData) };
+
+    println!("[Producer] Skriver {} flyttal till delat minne...", ARRAY_LEN);
+    for i in 0..ARRAY_LEN {
+        shared.values[i] = i as f64 * 1.5;
+    }
+    println!(
+        "[Producer] Klart. Första värdet={}, sista värdet={}",
+        shared.values[0],
+        shared.values[ARRAY_LEN - 1]
+    );
+
+    // sem_post etablerar (per POSIX) en happens-before-relation gentemot
+    // motsvarande sem_wait i Consumer. Alla skrivningar ovan är därför
+    // garanterat synliga för Consumer så fort den vaknar ur sem_wait -
+    // ingen ytterligare synkronisering krävs.
+    if unsafe { libc::sem_post(sem) } != 0 {
+        let err = io::Error::last_os_error();
+        cleanup(addr, sem, &shm_name, &sem_name);
+        return Err(err);
+    }
+    println!("[Producer] Signal skickad till Consumer (sem_post).");
+
+    println!("[Producer] Tryck Enter när Consumer är klar, för att städa upp det delade minnet.");
+    let mut input = String::new();
+    io::stdin().read_line(&mut input)?;
+
+    cleanup(addr, sem, &shm_name, &sem_name);
+    println!("[Producer] Delat minne och semafor borttagna.");
+
+    Ok(())
+}
+
+fn cleanup(addr: *mut libc::c_void, sem: *mut libc::sem_t, shm_name: &CString, sem_name: &CString) {
+    unsafe {
+        libc::munmap(addr, SHM_SIZE);
+        libc::sem_close(sem);
+        libc::sem_unlink(sem_name.as_ptr());
+        libc::shm_unlink(shm_name.as_ptr());
+    }
+}

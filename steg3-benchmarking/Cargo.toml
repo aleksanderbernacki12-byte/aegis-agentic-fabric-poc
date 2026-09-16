@@ -1,0 +1,35 @@
+[package]
+name = "aegis-benchmarking"
+version = "0.1.0"
+edition = "2021"
+
+[[bin]]
+name = "benchmark"
+path = "src/bin/benchmark.rs"
+
+[[bin]]
+name = "shm_producer"
+path = "src/bin/shm_producer.rs"
+
+[[bin]]
+name = "shm_consumer"
+path = "src/bin/shm_consumer.rs"
+
+[[bin]]
+name = "tcp_producer"
+path = "src/bin/tcp_producer.rs"
+
+[[bin]]
+name = "tcp_consumer"
+path = "src/bin/tcp_consumer.rs"
+
+[[bin]]
+name = "sol_reference"
+path = "src/bin/sol_reference.rs"
+
+[dependencies]
+libc = "0.2"
+
+[profile.release]
+opt-level = 3
+lto = true

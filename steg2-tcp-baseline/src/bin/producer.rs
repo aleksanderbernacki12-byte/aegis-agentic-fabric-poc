@@ -1,0 +1,35 @@
+//! Process A (Producer): genererar samma dataset som i Steg 1, lyssnar på
+//! en TCP-socket och skickar datan som en rå binär buffert så fort
+//! Consumer ansluter.
+
+use aegis_tcp_baseline::{as_bytes, ADDR, ARRAY_LEN};
+use std::io::Write;
+use std::net::TcpListener;
+
+fn main() -> std::io::Result<()> {
+    println!("[Producer] Genererar {} flyttal...", ARRAY_LEN);
+    let values: Vec<f64> = (0..ARRAY_LEN).map(|i| i as f64 * 1.5).collect();
+
+    let listener = TcpListener::bind(ADDR)?;
+    println!("[Producer] Lyssnar på {}. Väntar på att Consumer ansluter...", ADDR);
+
+    let (mut stream, peer) = listener.accept()?;
+    println!("[Producer] Consumer anslöt från {}.", peer);
+
+    // Stänger av Nagle's algoritm. Annars kan OS:et buffra vår (relativt
+    // stora, engångs-) write i väntan på fler paket att slå ihop den med,
+    // vilket annars skulle lägga till onödig, ojämn latens.
+    stream.set_nodelay(true)?;
+
+    let bytes = as_bytes(&values);
+    stream.write_all(bytes)?;
+    stream.flush()?;
+
+    println!(
+        "[Producer] Skickade {} bytes ({} flyttal, serialiserade som rå binär buffert).",
+        bytes.len(),
+        ARRAY_LEN
+    );
+
+    Ok(())
+}

@@ -1,0 +1,43 @@
+//! Producer för TCP-mätningen. Binder porten och accepterar Consumer EN
+//! gång, kör sedan `iterations + 1` varv över samma uppkopplade socket
+//! (varv 0 är en ouppvärmd warm-up, se shm_producer.rs för motivering):
+//! skicka hela bufferten -> vänta på en 1-byte-kvittens.
+
+use aegis_benchmarking::{as_bytes, expected_value, parse_args, TCP_ADDR};
+use std::io::{self, Read, Write};
+use std::net::TcpListener;
+use std::time::Instant;
+
+fn main() -> io::Result<()> {
+    let (array_len, iterations) = parse_args();
+    let values: Vec<f64> = (0..array_len).map(expected_value).collect();
+
+    let listener = TcpListener::bind(TCP_ADDR)?;
+    println!("READY");
+    io::stdout().flush()?;
+
+    let (mut stream, _) = listener.accept()?;
+    stream.set_nodelay(true)?;
+
+    let bytes = as_bytes(&values);
+    let mut ack = [0u8; 1];
+
+    let mut latencies = Vec::with_capacity(iterations);
+    for i in 0..=iterations {
+        let start = Instant::now();
+
+        stream.write_all(bytes)?;
+        stream.read_exact(&mut ack)?;
+
+        if i > 0 {
+            latencies.push(start.elapsed());
+        }
+    }
+
+    let mut out = io::stdout().lock();
+    for latency in &latencies {
+        writeln!(out, "{}", latency.as_nanos())?;
+    }
+
+    Ok(())
+}

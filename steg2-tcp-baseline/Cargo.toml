@@ -1,0 +1,16 @@
+[package]
+name = "aegis-tcp-baseline"
+version = "0.1.0"
+edition = "2021"
+
+[[bin]]
+name = "producer"
+path = "src/bin/producer.rs"
+
+[[bin]]
+name = "consumer"
+path = "src/bin/consumer.rs"
+
+[profile.release]
+opt-level = 3
+lto = true

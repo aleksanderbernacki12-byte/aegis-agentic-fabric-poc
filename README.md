@@ -1,0 +1,50 @@
+# Aegis Agentic Fabric — Proof of Concept
+
+Zero-copy IPC via delat minne för AI-agent-kommunikation, benchmarkat mot en traditionell TCP-baserad nätverksstack. Full bakgrund och rollbeskrivning finns i [kontextdokument.md](kontextdokument.md).
+
+**Status:** Steg 1–3 slutförda och verifierade på Linux (aarch64, container). Nästa fas (kisel-/firmwarenivå) är inte påbörjad — se [docs/speed-of-light-analysis.md](docs/speed-of-light-analysis.md#nästa-steg).
+
+## Struktur
+
+| Mapp | Innehåll |
+|---|---|
+| [steg1-zero-copy-ipc/](steg1-zero-copy-ipc/) | Process A/B över POSIX-delat minne (`shm_open`/`mmap`), synkroniserat med en namngiven semafor |
+| [steg2-tcp-baseline/](steg2-tcp-baseline/) | Samma logik över TCP (loopback), rå binär serialisering, `TCP_NODELAY` |
+| [steg3-benchmarking/](steg3-benchmarking/) | Automatiserad benchmark-svit: Zero-Copy vs TCP över 4 payload-storlekar (800 KB–500 MB), plus en Speed-of-Light-referens |
+| [docs/speed-of-light-analysis.md](docs/speed-of-light-analysis.md) | Fullständig metodik, rådata, SOL-analys och kända begränsningar |
+
+## Resultat i korthet
+
+| Storlek | Zero-Copy snabbare än TCP | % av uppmätt SOL (skrivbandbredd) |
+|---|---|---|
+| 800 KB | 1,4× | 41,7 % |
+| 10 MB | 11,4× | 84,9 % |
+| 100 MB | 11,5× | 90,2 % |
+| 500 MB | 14,4× | 87,3 % |
+
+Full metodik och begränsningar (virtualiserad testmiljö, p99-brus vid 500 MB, m.m.) i [docs/speed-of-light-analysis.md](docs/speed-of-light-analysis.md).
+
+## Bygga och köra
+
+Varje `stegN`-mapp är ett eget Cargo-paket. Kör på Linux (eller i en container på macOS/Windows):
+
+```bash
+docker run -it --ipc=host -v "$(pwd)":/workspace -w /workspace rust:latest bash
+cd steg1-zero-copy-ipc && cargo build --release   # eller steg2-tcp-baseline / steg3-benchmarking
+```
+
+Se respektive mapps källkodskommentarer för körinstruktioner per binär (`producer`/`consumer` i steg 1–2, `benchmark`/`sol_reference` i steg 3).
+
+### `--ipc=host`: verifierat
+
+Flaggan behövs **bara** när Producer och Consumer körs i **separata** containrar (inte när båda körs i samma container, som i exemplet ovan — då delar de redan containerns eget IPC-namespace). Verifierat 2026-09-16:
+
+- **Med `--ipc=host` på båda containrarna:** Consumer i container B läser korrekt data skriven av Producer i container A.
+- **Utan flaggan:** Consumer i en separat container hittar inte alls det delade minnesobjektet (`shm_open` → `ENOENT`, "No such file or directory") — containrarna har helt isolerade IPC-namespaces som standard.
+
+## Strategimaterial
+
+- [Whitepaper (Claude Docs)](https://claude.ai/code/artifact/3a7e7802-43e2-438f-b407-6ef496791c6c)
+- [Presentation (Slides)](https://claude.ai/artifact/EZXQ5Uk1C9d6f8WUsX6hKB)
+
+Båda är privata artefakter — dela via sidans delningsmeny om någon annan ska kunna öppna dem.
