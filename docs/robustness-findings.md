@@ -1,11 +1,11 @@
 # Robusthetstestning: fynd och åtgärder
 
-**Datum:** 2026-09-16 (omgång 1–2), 2026-09-17 (omgång 3)
+**Datum:** 2026-09-16 (omgång 1–2), 2026-09-17 (omgång 3–4)
 **Syfte:** Stresstesta arkitekturen i utvecklingssyfte (krascher, race conditions, felaktig indata) och åtgärda det som hittades.
 
 Alla fynd nedan reproducerades empiriskt i en Linux-container innan de åtgärdades, och alla åtgärder verifierades genom att köra om exakt samma scenario efteråt.
 
-Dokumentet innehåller tre testomgångar: **omgång 1** (krascher, race conditions, felaktiga argument), **omgång 2** (stillastående motpart, heltalsspill, resursgränser, samt granskning av omgång 1:s egna fixar) och **omgång 3** (granskning av omgång 2:s fixar, som visade sig vara halvt kopplade — plus en testsvit som gör att nästa lucka inte behöver hittas för hand).
+Dokumentet innehåller tre testomgångar: **omgång 1** (krascher, race conditions, felaktiga argument), **omgång 2** (stillastående motpart, heltalsspill, resursgränser, samt granskning av omgång 1:s egna fixar) **omgång 3** (granskning av omgång 2:s fixar, som visade sig vara halvt kopplade — plus en testsvit som gör att nästa lucka inte behöver hittas för hand) och **omgång 4** (verktygsbaserad granskning: valgrind, AddressSanitizer och synkroniseringsstress — inga fynd).
 
 # Omgång 1
 
@@ -156,6 +156,57 @@ Två av dem är verifierade som äkta skydd, inte bara grön text: med fixen bac
 ## 13. Kosmetiskt: rå panik på icke-numeriska argument
 
 `parse_args` gav en Rust-panik (`called Result::unwrap() on an Err value`) för `array_len=abc`, direkt intill de tydliga `[fel]`-meddelanden som omgång 2 införde för noll och spill. All ogiltig indata rapporteras nu likadant.
+
+# Omgång 4: verktygsbaserad granskning
+
+Omgång 1–3 hittade fel genom att köra programmen och läsa koden. Den här omgången byter angreppssätt och låter verktyg titta på minneshantering och synkronisering. **Resultat: inga nya fynd.** Det dokumenteras här så att nästa person inte gör om samma verifiering i tron att den är ogjord.
+
+## 14. Negativt resultat: valgrind memcheck rent på alla sex binärer
+
+Kört på debug-byggen (overflow-checkar på, användbara stackspår) med `--leak-check=full --show-leak-kinds=definite,indirect --track-fds=yes`, där Producer och Consumer kördes parvis under var sin valgrind-instans.
+
+| Binär | Fel | Läckt | Öppna fd vid avslut |
+|---|---|---|---|
+| steg 1 `producer` / `consumer` | 0 / 0 | 0 / 0 bytes | 3 (std) / 3 (std) |
+| steg 2 `producer` / `consumer` | 0 / 0 | 0 / 0 bytes | 3 (std) / 3 (std) |
+| steg 3 `shm_producer` / `shm_consumer` | 0 / 0 | 0 / 0 bytes | 3 (std) / 3 (std) |
+| steg 3 `tcp_producer` / `tcp_consumer` | 0 / 0 | 0 / 0 bytes | 3 (std) / 3 (std) |
+
+Att fd-räknaren stannar på 3 (bara stdin/stdout/stderr) bekräftar att `cleanup` faktiskt körs: Producern håller medvetet shm-deskriptorn öppen hela sin livstid för `flock`-låset, och stänger den först i städningen.
+
+## 15. Negativt resultat: AddressSanitizer rent på alla fyra par
+
+Byggt med `RUSTFLAGS="-Zsanitizer=address"` på nightly, explicit `--target aarch64-unknown-linux-gnu` så att byggskript inte instrumenteras. Inga fynd i något par, med läckdetektering påslagen.
+
+**Positiv kontroll först:** ett rent ASan-resultat är värdelöst om runtimen inte var länkad. En avsiktlig `heap-buffer-overflow` (läsning 64 bytes bortom en `Vec`) byggd på samma sätt gav `ERROR: AddressSanitizer: heap-buffer-overflow` och exit-kod 1 — verktyget var alltså bevisligen aktivt när det sa att koden var ren.
+
+ASan täcker stack- och global-överskridningar som valgrind missar. Värt att veta om täckningen: varken ASan eller memcheck lägger skyddszoner runt ett `mmap`:at shm-område, så en överskridning *inom* den delade mappningen fångas inte av något av verktygen — den gränsen vaktas i stället av storlekskontrollen (`fstat`) från fynd 3 och av `array_len`-valideringen från fynd 6.
+
+## 16. Negativt resultat: synkroniseringen håller under provocerad interleaving
+
+ThreadSanitizer kördes **inte**, och det är ett medvetet val: TSan ser bara trådar inom en process. Vår samtidighet ligger mellan två processer via delat minne och POSIX-semaforer, och TSan kan inte instrumentera motparten — ett rent resultat hade varit innehållslöst.
+
+Det som faktiskt prövar happens-before-garantin (`sem_post` → `sem_wait`) är att tvinga fram ogynnsam interleaving. Consumer validerar *varje* element i varje varv, så en bruten synkronisering skulle synas som trasig data:
+
+| Uppsättning | Varv | Elementjämförelser | Valideringsfel |
+|---|---|---|---|
+| 8 KB, båda processerna låsta till kärna 0 | 50 000 | 50 000 000 | 0 |
+| 1 MB, båda låsta till kärna 0 | 5 000 | 625 000 000 | 0 |
+| 1 MB, låsta till olika kärnor | 5 000 | 625 000 000 | 0 |
+| 8 KB, båda låsta till kärna 0 | 200 000 | 200 000 000 | 0 |
+
+Samma kärna är det hårdare fallet: Producern blir avbruten mitt i sin skrivning och Consumer schemaläggs in i luckan. Totalt ~1,5 miljarder jämförelser utan en enda avvikelse.
+
+## Två falska spår från riggen (värda att känna igen)
+
+Båda såg först ut som defekter i koden och var det inte:
+
+1. **`Open file descriptor 63: <inherited from parent>`** i valgrinds fd-rapport kom från bashs egen process-substitution (`< <(sleep 25; echo)`), inte från Producern. Med en fifo i stället försvann den.
+2. **`shm_open` → `ENOENT` i Consumer** berodde på att `producer < /tmp/fifo` blockerar i *skalet* tills någon öppnar fifon för skrivning — Producern hade alltså inte startat än. Åtgärdat i riggen genom att öppna skrivarsidan först.
+
+## Vad omgång 4 inte kunde svara på
+
+Mätningarna är gjorda i en virtualiserad miljö (LinuxKit-VM på aarch64). Körning på fysisk hårdvara skulle framför allt påverka de absoluta siffrorna och SOL-procenten i [speed-of-light-analysis.md](speed-of-light-analysis.md), inte korrektheten — men det kräver en Linux-maskin som inte finns tillgänglig härifrån.
 
 ## Vad som INTE åtgärdades
 
