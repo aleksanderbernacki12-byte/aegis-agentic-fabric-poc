@@ -37,6 +37,12 @@ fn main() -> std::io::Result<()> {
         println!("[Consumer] Validering OK - datan matchar förväntat mönster.");
     } else {
         eprintln!("[Consumer] Validering MISSLYCKADES - oväntade värden.");
+        // Felkod, inte bara stderr: ett skript ska kunna skilja en lyckad
+        // överföring från en trasig utan att tolka utskrifter.
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            "mottagen data matchade inte förväntat mönster",
+        ));
     }
 
     Ok(())

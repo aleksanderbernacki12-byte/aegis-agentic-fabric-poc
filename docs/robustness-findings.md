@@ -1,11 +1,11 @@
 # Robusthetstestning: fynd och åtgärder
 
-**Datum:** 2026-09-16
+**Datum:** 2026-09-16 (omgång 1–2), 2026-09-17 (omgång 3)
 **Syfte:** Stresstesta arkitekturen i utvecklingssyfte (krascher, race conditions, felaktig indata) och åtgärda det som hittades.
 
 Alla fynd nedan reproducerades empiriskt i en Linux-container innan de åtgärdades, och alla åtgärder verifierades genom att köra om exakt samma scenario efteråt.
 
-Dokumentet innehåller två testomgångar: **omgång 1** (krascher, race conditions, felaktiga argument) och **omgång 2** (stillastående motpart, heltalsspill, resursgränser, samt granskning av omgång 1:s egna fixar).
+Dokumentet innehåller tre testomgångar: **omgång 1** (krascher, race conditions, felaktiga argument), **omgång 2** (stillastående motpart, heltalsspill, resursgränser, samt granskning av omgång 1:s egna fixar) och **omgång 3** (granskning av omgång 2:s fixar, som visade sig vara halvt kopplade — plus en testsvit som gör att nästa lucka inte behöver hittas för hand).
 
 # Omgång 1
 
@@ -97,9 +97,70 @@ Vår egen dokumentation råkar undvika det genom att rekommendera `--ipc=host` (
 
 Kvarstående teoretisk risk: signaler med en installerad hanterare (t.ex. `SIGPROF` under en profilerare) kan fortfarande ge `EINTR`. Inte åtgärdat, eftersom binärerna inte installerar några egna hanterare och det inte gick att framkalla i praktiken.
 
+# Omgång 3
+
+Utgångspunkt: frågan "återstår något?". Svaret blev ja — två fel av exakt den sort omgång 2 skulle ha stängt. Båda hittades genom att läsa koden i stället för att lita på föregående omgångs sammanfattning.
+
+## 10. Allvarligt: orkestratorn kastade bort barnprocessernas exit-kod
+
+Detta är den saknade halvan av **fynd 7**. Consumer avslutar numera korrekt med felkod vid valideringsfel — men ingen läste den koden:
+
+```rust
+producer.wait()?;
+consumer.wait()?;
+```
+
+`?` propagerar bara fel från själva `wait`-anropet. En nollskild exit-kod från barnet returneras som `Ok(ExitStatus)` och passerar tyst. På den normala vägen — alla varv rapporterade — skrevs tabellen därför ut som om mätningen vore giltig.
+
+**Reproduktion:** en slaskkopia av steg 3 med en enda liten payload och en `shm_consumer` som kvitterar alla varv men avslutar med kod 1 efteråt (samma beteende som ett äkta valideringsfel ger).
+
+Före fixen:
+
+```
+[test] Kör Zero-Copy (3 mätta varv + 1 warm-up)... [shm_consumer] SIMULERAT valideringsfel
+klar.
+test     Zero-Copy        40.763µs       43.541µs       196.3 MB/s       1.0x
+         TCP              41.056µs       48.875µs       194.9 MB/s          -
+benchmark exit-kod: 0
+```
+
+En komplett, trovärdig tabell från en körning som larmade om trasig data.
+
+**Åtgärd:** `run_method` inspekterar nu `status.success()` för båda barnen och returnerar ett fel som nämner vilken binär som föll.
+
+**Verifierat:** samma experiment efter fixen → `Error: ... "shm_consumer avslutade med exit status: 1 - mätvärdena kasseras."`, exit-kod 1, ingen tabell.
+
+## 11. Allvarligt: samma exit-kodsfel kvar i steg 1 och steg 2
+
+Fynd 7 åtgärdades bara i steg 3:s consumers. Demobinärerna i steg 1 och 2 skrev fortfarande `Validering MISSLYCKADES` till stderr och returnerade sedan `Ok(())`, dvs **exit-kod 0**. Ett skript som kör dem såg en lyckad körning på korrupt data.
+
+**Åtgärd:** båda returnerar nu `InvalidData`. I steg 1 sätts en flagga före `sem_close`/`munmap` och felet returneras först efter frigivningen, så felvägen inte läcker mappningen.
+
+**Verifierat:** nya tester (se fynd 12) som körts både med och utan fixen — de faller när fixen backas.
+
+## 12. Grundorsaken: noll automatiska tester
+
+Fynd 10 och 11 överlevde två stresstestrundor av samma skäl: det fanns inget test alls i projektet. Fynd 7:s egen verifieringsrad säger rakt ut att den byggde på kodgranskning plus kompilering, inte på en reproduktion — och det var precis där luckan rymdes.
+
+**Åtgärd:** 13 tester, valda för att fånga just de fel som hittats för hand:
+
+| Var | Vad |
+|---|---|
+| `steg1-zero-copy-ipc/tests/validering.rs` | Testet agerar Producer via delat minne och matar Consumer korrekt respektive trasig data — felkod krävs i det senare fallet |
+| `steg2-tcp-baseline/tests/validering.rs` | Samma sak över TCP: testet binder porten och skickar rätt antal bytes med fel innehåll |
+| `steg3-benchmarking/src/lib.rs` | 8 enhetstester för snitt, nearest-rank-p99, genomströmning i decimal-MB, bytevyns aliasering och payload-tabellen |
+| `steg3-benchmarking/tests/cli.rs` | Ogiltiga argument (noll, spill, icke-numeriskt) ska avvisas med `[fel]` och **inte** panika; hel körning ska ge exit 0 och en latensrad per varv; felmatchad `array_len` ska fällas |
+
+Två av dem är verifierade som äkta skydd, inte bara grön text: med fixen backad faller `steg1`- respektive `steg2`-testet, och de blir gröna igen när fixen återinförs.
+
+## 13. Kosmetiskt: rå panik på icke-numeriska argument
+
+`parse_args` gav en Rust-panik (`called Result::unwrap() on an Err value`) för `array_len=abc`, direkt intill de tydliga `[fel]`-meddelanden som omgång 2 införde för noll och spill. All ogiltig indata rapporteras nu likadant.
+
 ## Vad som INTE åtgärdades
 
 - **p99-brus vid 500 MB** (få mätta varv ger ett osäkert percentilestimat) - bekräftat i [speed-of-light-analysis.md](speed-of-light-analysis.md), medvetet oförändrat på uttrycklig begäran.
 - **`accept()` har ingen tidsgräns** - om Consumer aldrig startar väntar `tcp_producer` för evigt på en anslutning. Nåbart bara om orkestratorn inte startar sin Consumer (den gör det alltid direkt efter `READY`), och `TcpListener` i std saknar en accept-timeout, så det hade krävt icke-blockerande socket + egen pollning. Medvetet oförändrat, men det är den sista obegränsade väntan som finns kvar.
 - **Ingen låsning i steg 2 (TCP)** - portbindningen är i praktiken låset: en andra instans får `EADDRINUSE`.
 - **Ingen skydd mot att två helt separata `benchmark`-körningar delar samma hårdkodade shm/TCP-namn/port samtidigt** - flock-fixen förhindrar att de korrumperar varandra (den ena vägras start), men de kan fortfarande inte köra parallellt mot varandra. Inte ett problem för avsett bruk (en benchmark-körning i taget), men värt att känna till.
+- **Orkestratorns exit-kodskontroll (fynd 10) saknar automatiskt test** - `benchmark` tar inga argument och kör alltid alla fyra payload-storlekar, så den går inte att driva från ett test utan att antingen bryta ut `run_method` till biblioteket eller bygga in felinjektion. Kontrollen är i stället verifierad empiriskt före/efter i en slaskkopia (se fynd 10). Consumer-sidan av samma kedja *är* testtäckt.

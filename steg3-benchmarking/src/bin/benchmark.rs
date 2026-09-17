@@ -73,8 +73,23 @@ fn run_method(
         latencies.push(Duration::from_nanos(nanos));
     }
 
-    producer.wait()?;
-    consumer.wait()?;
+    // wait() ger Ok(status) även när barnet dog med felkod - statusen måste
+    // inspekteras explicit. Utan detta avslutar en Consumer som upptäckt
+    // valideringsfel med kod 1 utan att någon lyssnar, och tabellen skrivs
+    // ut som om mätningen vore giltig.
+    let producer_status = producer.wait()?;
+    let consumer_status = consumer.wait()?;
+    for (bin_name, status) in [
+        (producer_bin, producer_status),
+        (consumer_bin, consumer_status),
+    ] {
+        if !status.success() {
+            return Err(io::Error::other(format!(
+                "{} avslutade med {} - mätvärdena kasseras. Se felmeddelandet ovan.",
+                bin_name, status
+            )));
+        }
+    }
 
     Ok(latencies)
 }

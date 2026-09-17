@@ -126,8 +126,19 @@ pub fn parse_args() -> (usize, usize) {
         eprintln!("Användning: {} <array_len> <iterations>", args[0]);
         std::process::exit(1);
     }
-    let array_len: usize = args[1].parse().expect("array_len måste vara ett heltal");
-    let iterations: usize = args[2].parse().expect("iterations måste vara ett heltal");
+    // Rå panic här skulle ställa sig underligt bredvid de tydliga
+    // felmeddelandena strax nedan - all ogiltig indata rapporteras likadant.
+    let parse = |raw: &str, name: &str| -> usize {
+        match raw.parse() {
+            Ok(value) => value,
+            Err(_) => {
+                eprintln!("[fel] {} måste vara ett positivt heltal (fick {:?}).", name, raw);
+                std::process::exit(1);
+            }
+        }
+    };
+    let array_len = parse(&args[1], "array_len");
+    let iterations = parse(&args[2], "iterations");
 
     // Ett array_len vars bytestorlek spiller över usize ger annars en tyst
     // wrappad (alldeles för liten) allokering, plus en slice vars längd
@@ -175,5 +186,82 @@ pub fn compute_stats(latencies: &mut [Duration], bytes_per_iteration: usize) -> 
         average,
         p99,
         throughput_mb_s,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn nanos(values: &[u64]) -> Vec<Duration> {
+        values.iter().map(|n| Duration::from_nanos(*n)).collect()
+    }
+
+    #[test]
+    fn snittet_beraknas_over_alla_varv() {
+        let mut latencies = nanos(&[10, 20, 30, 40]);
+        let stats = compute_stats(&mut latencies, 1);
+        assert_eq!(stats.average, Duration::from_nanos(25));
+    }
+
+    #[test]
+    fn stats_ar_oberoende_av_inmatningsordning() {
+        let mut stigande = nanos(&[1, 2, 3, 4, 5]);
+        let mut blandad = nanos(&[4, 1, 5, 3, 2]);
+        let a = compute_stats(&mut stigande, 1_000);
+        let b = compute_stats(&mut blandad, 1_000);
+        assert_eq!(a.average, b.average);
+        assert_eq!(a.p99, b.p99);
+    }
+
+    #[test]
+    fn p99_anvander_nearest_rank() {
+        // 100 varv, 1..=100 ns: nearest-rank ger index 99, alltsa det
+        // hogsta vardet. Testet last fast beteendet sa att en andring av
+        // percentilformeln inte kan ske obemarkt.
+        let mut latencies: Vec<Duration> = (1..=100).map(Duration::from_nanos).collect();
+        let stats = compute_stats(&mut latencies, 1);
+        assert_eq!(stats.p99, Duration::from_nanos(100));
+    }
+
+    #[test]
+    fn p99_klarar_farre_varv_an_hundra() {
+        let mut latencies = nanos(&[7]);
+        let stats = compute_stats(&mut latencies, 1);
+        assert_eq!(stats.p99, Duration::from_nanos(7));
+    }
+
+    #[test]
+    fn genomstromning_raknas_i_decimal_mb() {
+        // 1 MB per varv pa exakt 1 s = 1,0 MB/s.
+        let mut latencies = vec![Duration::from_secs(1)];
+        let stats = compute_stats(&mut latencies, 1_000_000);
+        assert!((stats.throughput_mb_s - 1.0).abs() < f64::EPSILON);
+    }
+
+    #[test]
+    fn producer_och_consumer_delar_samma_forvantade_monster() {
+        assert_eq!(expected_value(0), 0.0);
+        assert_eq!(expected_value(2), 3.0);
+    }
+
+    #[test]
+    fn bytevyn_tacker_hela_arrayen_och_delar_minne_med_den() {
+        let mut values = vec![0.0f64; 4];
+        assert_eq!(as_bytes(&values).len(), 4 * std::mem::size_of::<f64>());
+
+        // Skrivning via bytevyn maste synas som flyttal i samma buffert -
+        // det ar hela forutsattningen for zero-copy-vagen.
+        let pattern = 1.5f64.to_ne_bytes();
+        as_bytes_mut(&mut values)[..8].copy_from_slice(&pattern);
+        assert_eq!(values[0], 1.5);
+    }
+
+    #[test]
+    fn varje_payload_storlek_har_arbete_att_utfora() {
+        for size in payload_sizes() {
+            assert!(size.array_len > 0, "{} saknar element", size.label);
+            assert!(size.iterations > 0, "{} saknar varv", size.label);
+        }
     }
 }

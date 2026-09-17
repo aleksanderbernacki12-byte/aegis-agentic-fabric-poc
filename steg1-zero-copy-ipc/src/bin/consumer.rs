@@ -67,7 +67,8 @@ fn main() -> io::Result<()> {
 
     let expected_first = 0.0_f64;
     let expected_last = (ARRAY_LEN - 1) as f64 * 1.5;
-    if first == expected_first && last == expected_last {
+    let valid = first == expected_first && last == expected_last;
+    if valid {
         println!("[Consumer] Validering OK - datan matchar förväntat mönster.");
     } else {
         eprintln!("[Consumer] Validering MISSLYCKADES - oväntade värden.");
@@ -76,6 +77,16 @@ fn main() -> io::Result<()> {
     unsafe {
         libc::sem_close(sem);
         libc::munmap(addr, SHM_SIZE);
+    }
+
+    // Felkod, inte bara ett meddelande på stderr: ett skript som kör
+    // Consumer ska kunna skilja en lyckad överföring från en trasig.
+    // Frigivningen ovan sker först, så felvägen inte läcker mappningen.
+    if !valid {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "datan i delat minne matchade inte förväntat mönster",
+        ));
     }
 
     Ok(())
