@@ -259,7 +259,7 @@ Att Zero-Copy den dagen mättes till **130 % av sitt eget tak** visade att jämf
 Två slutsatser:
 
 1. **SOL-kvoten ligger typiskt kring 85–95 %**, i linje med [speed-of-light-analysis.md](speed-of-light-analysis.md). Men den är inte ett precist mått, eftersom en enskild 500 MB-körning (50 varv) kan hamna 15–20 % fel åt båda hållen. Taket och mätningen måste köras omedelbart efter varandra för att kvoten ska betyda något.
-2. **Absoluta tal och hastighetsfördelen beror på körtillfället.** Hastighetsfördelen vid 10–500 MB har uppmätts till mellan 10× och 15× beroende på dag. Den kvalitativa slutsatsen (TCP:s dubbla kopiering gör gapet ~10× eller större från 10 MB och uppåt) står sig i alla körningar. Ett enskilt tal som "14,6×" gör det inte.
+2. **Absoluta tal och hastighetsfördelen beror på körtillfället.** Hastighetsfördelen vid 10–500 MB har uppmätts till mellan 9× och 15×, och det skiljer inte bara mellan dagar: två fullständiga körningar samma dag, en timme isär och med oförändrad kod på mätvägen, gav 10,2–12,2× respektive 9,0–9,2× (den senare vid regressionen för fynd 19). Den kvalitativa slutsatsen står sig i alla körningar: TCP:s dubbla kopiering gör gapet ungefär en storleksordning från 10 MB och uppåt. Ett enskilt tal som "14,6×" gör det inte.
 
 **Inte åtgärdat i koden.** Den naturliga åtgärden är att låta benchmarken själv mäta SOL-taket omväxlande med sina egna körningar och rapportera spridning över flera körningar. Det ändrar metodiken bakom siffror som redan används i whitepaper och presentation, så det är ett beslut som inte ska fattas i förbigående.
 

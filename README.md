@@ -25,7 +25,7 @@ Zero-copy IPC via delat minne för AI-agent-kommunikation, benchmarkat mot en tr
 
 Full metodik och begränsningar (virtualiserad testmiljö, p99-brus vid 500 MB, m.m.) i [docs/speed-of-light-analysis.md](docs/speed-of-light-analysis.md).
 
-**Mätbrus:** tabellen är en enskild körning. De absoluta siffrorna och hastighetsfördelen varierar mellan körtillfällen i den virtualiserade miljön: vid 10–500 MB har fördelen uppmätts till mellan 10× och 15× beroende på dag, och SOL-kvoten ligger typiskt på 85–95 % när taket mäts direkt intill, men en enskild 500 MB-körning (50 varv) kan avvika 15–20 % åt båda hållen. Se fynd 18 i [docs/robustness-findings.md](docs/robustness-findings.md).
+**Mätbrus:** tabellen är en enskild körning. De absoluta siffrorna och hastighetsfördelen varierar mellan körtillfällen i den virtualiserade miljön: vid 10–500 MB har fördelen uppmätts till mellan 9× och 15× beroende på körning (även samma dag), och SOL-kvoten ligger typiskt på 85–95 % när taket mäts direkt intill, men en enskild 500 MB-körning (50 varv) kan avvika 15–20 % åt båda hållen. Se fynd 18 i [docs/robustness-findings.md](docs/robustness-findings.md).
 
 ## Robusthet
 
