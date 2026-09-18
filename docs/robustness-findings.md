@@ -216,7 +216,7 @@ Mätningarna är gjorda i en virtualiserad miljö (LinuxKit-VM på aarch64). Kö
 
 # Omgång 5: restposter
 
-Två saker stod tidigare under "Vad som INTE åtgärdades". Båda är nu stängda, var för sig.
+Två saker stod tidigare under "Vad som INTE åtgärdades". Båda är nu stängda, var för sig (fynd 17 och 19). Fynd 18 dök upp på vägen.
 
 ## 17. `accept()` fick en tidsgräns — den sista obegränsade väntan
 
@@ -263,9 +263,35 @@ Två slutsatser:
 
 **Inte åtgärdat i koden.** Den naturliga åtgärden är att låta benchmarken själv mäta SOL-taket omväxlande med sina egna körningar och rapportera spridning över flera körningar. Det ändrar metodiken bakom siffror som redan används i whitepaper och presentation, så det är ett beslut som inte ska fattas i förbigående.
 
+## 19. Orkestratorns exit-kodskontroll fick ett automatiskt test
+
+Fynd 10 var bara verifierat empiriskt, i en slaskkopia. `benchmark` tar inga argument och kör alltid alla fyra payload-storlekar, så `run_method` gick inte att driva från ett test.
+
+**Åtgärd:** `run_method` flyttades från `benchmark.rs` till biblioteket och tar nu **sökvägar** i stället för binärnamn. `sibling_binary` stannar i orkestratorn, eftersom den hänger på `current_exe`. Ett test kan därmed ge den egna, avsiktligt felande "binärer" i form av små skalskript. Två beteenden ändrades på vägen, båda i den gren där Producer aldrig skriver `READY`: den gav tidigare en `panic!` och lämnade Producern kvar som föräldralös process. Nu returneras `InvalidData`, och Producern dödas och skördas först.
+
+Fyra tester i `steg3-benchmarking/tests/orkestrering.rs`:
+
+| Test | Scenario |
+|---|---|
+| `lyckad_korning_ger_en_latens_per_varv` | Riktiga TCP-binärer, 3 varv → 3 latenser |
+| `consumer_som_faller_efter_sista_varvet_kasserar_matningen` | Den riktiga `shm_consumer` kvitterar alla varv, sedan exit 3 → fel som namnger binären. **Regressionsskydd för fynd 10.** |
+| `producer_som_dor_mitt_i_matningen_ger_fel` | Producer skriver `READY` och dör → `UnexpectedEof` |
+| `producer_utan_ready_ger_fel_och_lamnas_inte_kvar` | Producer skriver något annat och somnar → `InvalidData`, och processen finns inte kvar i `/proc` |
+
+Skripten skrivs en gång via `OnceLock` innan något test startar en process. Annars kan en parallell `fork` ärva skrivdeskriptorn, och `exec` av skriptet fallerar då med `ETXTBSY` — en klassisk källa till flakiga tester.
+
+**Verifierat mot backade fixar**, där varje regression fångades av exakt det test som ska fånga den och av inget annat:
+
+| Regression | Fångas av | Utfall |
+|---|---|---|
+| A: exit-status läses inte (ursprungsbuggen i fynd 10) | `consumer_som_faller…` | `run_method` returnerade `[15.792µs, 14.042µs, 13.792µs]` trots att Consumer fallit |
+| C: Producer utan READY lämnas kvar | `producer_utan_ready…` | `Producer (pid 1794) finns kvar` |
+| D: Producer dödas men skördas aldrig (zombie) | `producer_utan_ready…` | `Producer (pid 1914) finns kvar` |
+
+Test 4 skärptes innan verifieringen: den första versionen kontrollerade bara att `run_method` returnerade snabbt. Det fångar en funktion som väntar in Producern, men inte en som lämnar den kvar. Nu skriver skriptet sitt PID till en fil, och testet kräver att `/proc/<pid>` är borta, vilket betyder både dödad och skördad.
+
 ## Vad som INTE åtgärdades
 
 - **p99-brus vid 500 MB** (få mätta varv ger ett osäkert percentilestimat) - bekräftat i [speed-of-light-analysis.md](speed-of-light-analysis.md), medvetet oförändrat på uttrycklig begäran.
 - **Ingen låsning i steg 2 (TCP)** - portbindningen är i praktiken låset: en andra instans får `EADDRINUSE`.
 - **Ingen skydd mot att två helt separata `benchmark`-körningar delar samma hårdkodade shm/TCP-namn/port samtidigt** - flock-fixen förhindrar att de korrumperar varandra (den ena vägras start), men de kan fortfarande inte köra parallellt mot varandra. Inte ett problem för avsett bruk (en benchmark-körning i taget), men värt att känna till.
-- **Orkestratorns exit-kodskontroll (fynd 10) saknar automatiskt test** - `benchmark` tar inga argument och kör alltid alla fyra payload-storlekar, så den går inte att driva från ett test utan att antingen bryta ut `run_method` till biblioteket eller bygga in felinjektion. Kontrollen är i stället verifierad empiriskt före/efter i en slaskkopia (se fynd 10). Consumer-sidan av samma kedja *är* testtäckt.

@@ -4,11 +4,9 @@
 //! varje payload-storlek i `payload_sizes()`, samlar in per-varvs-
 //! latenser och skriver ut en jämförande tabell.
 
-use aegis_benchmarking::{compute_stats, payload_sizes, Stats};
-use std::io::{self, BufRead, BufReader, Write};
+use aegis_benchmarking::{compute_stats, payload_sizes, run_method, Stats};
+use std::io::{self, Write};
 use std::path::PathBuf;
-use std::process::{Command, Stdio};
-use std::time::Duration;
 
 /// Hittar en syskon-binär i samma target-katalog som denna körbara fil,
 /// t.ex. target/release/shm_producer bredvid target/release/benchmark.
@@ -16,82 +14,6 @@ fn sibling_binary(name: &str) -> PathBuf {
     let mut path = std::env::current_exe().expect("kunde inte slå upp egen körbar fil");
     path.set_file_name(name);
     path
-}
-
-fn run_method(
-    producer_bin: &str,
-    consumer_bin: &str,
-    array_len: usize,
-    iterations: usize,
-) -> io::Result<Vec<Duration>> {
-    let mut producer = Command::new(sibling_binary(producer_bin))
-        .arg(array_len.to_string())
-        .arg(iterations.to_string())
-        .stdout(Stdio::piped())
-        .spawn()?;
-    let mut producer_stdout = BufReader::new(producer.stdout.take().expect("stdout saknas"));
-
-    // Vänta in Producers READY-signal (den har skapat shm/bundit TCP-porten)
-    // innan Consumer startas - annars kan Consumer ansluta för tidigt.
-    let mut line = String::new();
-    producer_stdout.read_line(&mut line)?;
-    if line.trim() != "READY" {
-        panic!("förväntade READY från {}, fick: {:?}", producer_bin, line);
-    }
-
-    let mut consumer = Command::new(sibling_binary(consumer_bin))
-        .arg(array_len.to_string())
-        .arg(iterations.to_string())
-        .stdout(Stdio::null())
-        .spawn()?;
-
-    let mut latencies = Vec::with_capacity(iterations);
-    for i in 0..iterations {
-        line.clear();
-        let bytes_read = producer_stdout.read_line(&mut line)?;
-        if bytes_read == 0 {
-            // Producer avslutade tidigt (kraschade, eller fick timeout när
-            // Consumer inte svarade) - stdout tog slut innan alla varv
-            // rapporterats. Reap:a Consumer (den kan sitta i sin egen
-            // timeout) innan vi ger upp, så vi inte lämnar en zombie kvar.
-            let status = producer.wait()?;
-            let _ = consumer.wait();
-            return Err(io::Error::new(
-                io::ErrorKind::UnexpectedEof,
-                format!(
-                    "{} avslutade oväntat efter {} av {} varv (status: {}). Se felmeddelandet ovan.",
-                    producer_bin, i, iterations, status
-                ),
-            ));
-        }
-        let nanos: u64 = line.trim().parse().map_err(|_| {
-            io::Error::new(
-                io::ErrorKind::InvalidData,
-                format!("kunde inte tolka latensrad från {}: {:?}", producer_bin, line),
-            )
-        })?;
-        latencies.push(Duration::from_nanos(nanos));
-    }
-
-    // wait() ger Ok(status) även när barnet dog med felkod - statusen måste
-    // inspekteras explicit. Utan detta avslutar en Consumer som upptäckt
-    // valideringsfel med kod 1 utan att någon lyssnar, och tabellen skrivs
-    // ut som om mätningen vore giltig.
-    let producer_status = producer.wait()?;
-    let consumer_status = consumer.wait()?;
-    for (bin_name, status) in [
-        (producer_bin, producer_status),
-        (consumer_bin, consumer_status),
-    ] {
-        if !status.success() {
-            return Err(io::Error::other(format!(
-                "{} avslutade med {} - mätvärdena kasseras. Se felmeddelandet ovan.",
-                bin_name, status
-            )));
-        }
-    }
-
-    Ok(latencies)
 }
 
 fn print_row(size_label: &str, method: &str, stats: &Stats, speedup: Option<f64>) {
@@ -126,7 +48,12 @@ fn main() -> io::Result<()> {
             size.label, size.iterations
         );
         io::stdout().flush()?;
-        let mut shm_latencies = run_method("shm_producer", "shm_consumer", size.array_len, size.iterations)?;
+        let mut shm_latencies = run_method(
+            &sibling_binary("shm_producer"),
+            &sibling_binary("shm_consumer"),
+            size.array_len,
+            size.iterations,
+        )?;
         let shm_stats = compute_stats(&mut shm_latencies, bytes_per_iteration);
         println!("klar.");
 
@@ -135,7 +62,12 @@ fn main() -> io::Result<()> {
             size.label, size.iterations
         );
         io::stdout().flush()?;
-        let mut tcp_latencies = run_method("tcp_producer", "tcp_consumer", size.array_len, size.iterations)?;
+        let mut tcp_latencies = run_method(
+            &sibling_binary("tcp_producer"),
+            &sibling_binary("tcp_consumer"),
+            size.array_len,
+            size.iterations,
+        )?;
         let tcp_stats = compute_stats(&mut tcp_latencies, bytes_per_iteration);
         println!("klar.");
 
