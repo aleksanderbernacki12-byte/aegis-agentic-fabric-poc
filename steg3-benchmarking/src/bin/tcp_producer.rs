@@ -3,7 +3,9 @@
 //! (varv 0 är en ouppvärmd warm-up, se shm_producer.rs för motivering):
 //! skicka hela bufferten -> vänta på en 1-byte-kvittens.
 
-use aegis_benchmarking::{as_bytes, expected_value, parse_args, IO_TIMEOUT_SECS, TCP_ADDR};
+use aegis_benchmarking::{
+    accept_with_timeout, as_bytes, expected_value, parse_args, IO_TIMEOUT_SECS, TCP_ADDR,
+};
 use std::io::{self, Read, Write};
 use std::net::TcpListener;
 use std::time::{Duration, Instant};
@@ -16,7 +18,16 @@ fn main() -> io::Result<()> {
     println!("READY");
     io::stdout().flush()?;
 
-    let (mut stream, _) = listener.accept()?;
+    // Orkestratorn startar Consumer direkt efter READY, så samma budget som
+    // för I/O räcker gott.
+    let (mut stream, _) =
+        match accept_with_timeout(&listener, Duration::from_secs(IO_TIMEOUT_SECS)) {
+            Ok(connection) => connection,
+            Err(err) => {
+                eprintln!("[tcp_producer] {}", err);
+                return Err(err);
+            }
+        };
     stream.set_nodelay(true)?;
     // Utan dessa blockerar write_all för evigt om Consumer fryser (inte
     // dör) - socket-buffertarna fylls och flödeskontrollen har ingen

@@ -27,15 +27,15 @@ Full metodik och begränsningar (virtualiserad testmiljö, p99-brus vid 500 MB, 
 
 ## Robusthet
 
-Stresstestat i fyra omgångar 2026-09-16/17 (se [docs/robustness-findings.md](docs/robustness-findings.md) för fullständig reproduktion och verifiering av varje punkt):
+Stresstestat i fem omgångar 2026-09-16–18 (se [docs/robustness-findings.md](docs/robustness-findings.md) för fullständig reproduktion och verifiering av varje punkt):
 
-- **Timeout på alla väntningar** — semaforer (`sem_timedwait`, 10 s) och TCP (`set_read_timeout`/`set_write_timeout`, 10 s). Täcker både en motpart som *dör* och en som *fryser*; den senare fick tidigare TCP-vägen att blockera för evigt utan felmeddelande.
+- **Timeout på alla väntningar** — semaforer (`sem_timedwait`, 10 s), TCP-överföring (`set_read_timeout`/`set_write_timeout`, 10 s) och anslutning (`accept_with_timeout`: 60 s i det handkörda steg 2, 10 s i steg 3). Täcker både en motpart som *dör*, en som *fryser* och en som aldrig startar; de två senare fick tidigare TCP-vägen att blockera för evigt utan felmeddelande.
 - **`flock`-baserat ägarskap** av det delade minnet — en andra Producer-instans som råkar startas medan en första fortfarande kör vägras nu med ett tydligt fel, istället för att tyst ta över namnrymden.
 - **Storlekskontroll (`fstat`) innan `mmap`** i steg 3 — felmatchad `array_len` mellan Producer och Consumer ger ett rent fel istället för ett `Bus error`.
 - **`posix_fallocate` istället för `ftruncate`** — utrymmesbrist i `/dev/shm` (t.ex. standardcontainerns 64 MB) upptäcks vid uppsättningen som `ENOSPC`, istället för som ett `Bus error` mitt i första skrivningen.
 - **Validerade argument** (`checked_mul`) — ett `array_len` vars bytestorlek spiller över `usize` gav tidigare tyst wrappad allokering och fabricerade mätresultat.
 - **Valideringsfel fäller körningen hela vägen** — Consumer avslutar med felkod om datan inte kom fram korrekt (i alla tre steg), och orkestratorn inspekterar barnens exit-status i stället för att bara vänta in dem. Tidigare kunde en körning som larmade om trasig data ändå skriva ut en komplett tabell med exit 0.
-- **13 automatiska tester** — enhetstester för statistiken och integrationstester som kör de riktiga binärerna som separata processer. Två av dem är verifierade som äkta skydd: de faller när motsvarande fix backas.
+- **17 automatiska tester** — enhetstester för statistiken och anslutningstimeouten, plus integrationstester som kör de riktiga binärerna som separata processer. De som vaktar en tidigare bugg är verifierade som äkta skydd: de faller när motsvarande fix backas.
 - **Rent under valgrind och AddressSanitizer** — noll fel, noll läckor och inga kvarglömda filbeskrivare i alla sex binärer. ASan verifierades med en positiv kontroll, så det rena resultatet betyder att verktyget tittade, inte att det var avstängt.
 - **Synkroniseringen provocerad** — ~1,5 miljarder elementjämförelser med båda processerna låsta till samma kärna (Producer avbryts mitt i skrivningen) utan en enda avvikelse.
 

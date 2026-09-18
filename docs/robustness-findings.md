@@ -1,11 +1,11 @@
 # Robusthetstestning: fynd och åtgärder
 
-**Datum:** 2026-09-16 (omgång 1–2), 2026-09-17 (omgång 3–4)
+**Datum:** 2026-09-16 (omgång 1–2), 2026-09-17 (omgång 3–4), 2026-09-18 (omgång 5)
 **Syfte:** Stresstesta arkitekturen i utvecklingssyfte (krascher, race conditions, felaktig indata) och åtgärda det som hittades.
 
 Alla fynd nedan reproducerades empiriskt i en Linux-container innan de åtgärdades, och alla åtgärder verifierades genom att köra om exakt samma scenario efteråt.
 
-Dokumentet innehåller tre testomgångar: **omgång 1** (krascher, race conditions, felaktiga argument), **omgång 2** (stillastående motpart, heltalsspill, resursgränser, samt granskning av omgång 1:s egna fixar) **omgång 3** (granskning av omgång 2:s fixar, som visade sig vara halvt kopplade — plus en testsvit som gör att nästa lucka inte behöver hittas för hand) och **omgång 4** (verktygsbaserad granskning: valgrind, AddressSanitizer och synkroniseringsstress — inga fynd).
+Dokumentet innehåller tre testomgångar: **omgång 1** (krascher, race conditions, felaktiga argument), **omgång 2** (stillastående motpart, heltalsspill, resursgränser, samt granskning av omgång 1:s egna fixar) **omgång 3** (granskning av omgång 2:s fixar, som visade sig vara halvt kopplade — plus en testsvit som gör att nästa lucka inte behöver hittas för hand) **omgång 4** (verktygsbaserad granskning: valgrind, AddressSanitizer och synkroniseringsstress — inga fynd) och **omgång 5** (stängning av restposter som tidigare lämnats medvetet oåtgärdade).
 
 # Omgång 1
 
@@ -208,10 +208,30 @@ Båda såg först ut som defekter i koden och var det inte:
 
 Mätningarna är gjorda i en virtualiserad miljö (LinuxKit-VM på aarch64). Körning på fysisk hårdvara skulle framför allt påverka de absoluta siffrorna och SOL-procenten i [speed-of-light-analysis.md](speed-of-light-analysis.md), inte korrektheten — men det kräver en Linux-maskin som inte finns tillgänglig härifrån.
 
+# Omgång 5: restposter
+
+Två saker stod tidigare under "Vad som INTE åtgärdades". Båda är nu stängda, var för sig.
+
+## 17. `accept()` fick en tidsgräns — den sista obegränsade väntan
+
+README:n lovade "Timeout på alla väntningar", men `TcpListener::accept()` kunde vänta för evigt om Consumer aldrig startade. Påståendet var alltså inte sant förrän nu.
+
+**Åtgärd:** `accept_with_timeout` i steg 2:s och steg 3:s bibliotek. Std:s `TcpListener` saknar accept-timeout, så lyssnaren sätts icke-blockerande och pollas var 5:e ms mot en deadline. Den accepterade socketen sätts uttryckligen tillbaka till blockerande läge: på BSD/macOS ärver den annars lyssnarens `O_NONBLOCK`, och `write_all` skulle ge `WouldBlock` mitt i överföringen. `accept` sker en gång före mätloopen, så pollningen påverkar inga mätvärden.
+
+Tidsgränsen skiljer sig mellan stegen, medvetet:
+
+| | Tidsgräns | Varför |
+|---|---|---|
+| Steg 2 | 60 s | Körs för hand — Consumer startas i en andra terminal, och det ska hinnas med |
+| Steg 3 | 10 s | Orkestratorn startar Consumer direkt efter `READY`; samma budget som övrig I/O |
+
+**Verifierat:**
+- Båda producers utan någon Consumer: exit 1 med `Timeout efter 10s: ingen Consumer anslöt` (steg 3, uppmätt väntetid 10,011 s) respektive `Timeout efter 60s` plus en ledtråd om att starta Consumer (steg 2).
+- Två nya enhetstester per bibliotek, båda kontrollerade mot backad fix. **Utan tidsgräns** (ursprungsbuggen) faller `accept_ger_upp_efter_tidsgransen` efter 5 s med `accept_with_timeout hängde` — testet kör funktionen i en egen tråd just för att en regression ska ge ett *fel* och inte ett test som hänger. **Med en naiv icke-blockerande accept** som ger upp vid första `WouldBlock` faller `accept_tar_emot_en_sen_men_giltig_anslutning`.
+
 ## Vad som INTE åtgärdades
 
 - **p99-brus vid 500 MB** (få mätta varv ger ett osäkert percentilestimat) - bekräftat i [speed-of-light-analysis.md](speed-of-light-analysis.md), medvetet oförändrat på uttrycklig begäran.
-- **`accept()` har ingen tidsgräns** - om Consumer aldrig startar väntar `tcp_producer` för evigt på en anslutning. Nåbart bara om orkestratorn inte startar sin Consumer (den gör det alltid direkt efter `READY`), och `TcpListener` i std saknar en accept-timeout, så det hade krävt icke-blockerande socket + egen pollning. Medvetet oförändrat, men det är den sista obegränsade väntan som finns kvar.
 - **Ingen låsning i steg 2 (TCP)** - portbindningen är i praktiken låset: en andra instans får `EADDRINUSE`.
 - **Ingen skydd mot att två helt separata `benchmark`-körningar delar samma hårdkodade shm/TCP-namn/port samtidigt** - flock-fixen förhindrar att de korrumperar varandra (den ena vägras start), men de kan fortfarande inte köra parallellt mot varandra. Inte ett problem för avsett bruk (en benchmark-körning i taget), men värt att känna till.
 - **Orkestratorns exit-kodskontroll (fynd 10) saknar automatiskt test** - `benchmark` tar inga argument och kör alltid alla fyra payload-storlekar, så den går inte att driva från ett test utan att antingen bryta ut `run_method` till biblioteket eller bygga in felinjektion. Kontrollen är i stället verifierad empiriskt före/efter i en slaskkopia (se fynd 10). Consumer-sidan av samma kedja *är* testtäckt.
