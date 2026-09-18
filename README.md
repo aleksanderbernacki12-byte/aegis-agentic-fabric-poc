@@ -25,6 +25,8 @@ Zero-copy IPC via delat minne för AI-agent-kommunikation, benchmarkat mot en tr
 
 Full metodik och begränsningar (virtualiserad testmiljö, p99-brus vid 500 MB, m.m.) i [docs/speed-of-light-analysis.md](docs/speed-of-light-analysis.md).
 
+**Mätbrus:** tabellen är en enskild körning. De absoluta siffrorna och hastighetsfördelen varierar mellan körtillfällen i den virtualiserade miljön: vid 10–500 MB har fördelen uppmätts till mellan 10× och 15× beroende på dag, och SOL-kvoten ligger typiskt på 85–95 % när taket mäts direkt intill, men en enskild 500 MB-körning (50 varv) kan avvika 15–20 % åt båda hållen. Se fynd 18 i [docs/robustness-findings.md](docs/robustness-findings.md).
+
 ## Robusthet
 
 Stresstestat i fem omgångar 2026-09-16–18 (se [docs/robustness-findings.md](docs/robustness-findings.md) för fullständig reproduktion och verifiering av varje punkt):
@@ -37,7 +39,7 @@ Stresstestat i fem omgångar 2026-09-16–18 (se [docs/robustness-findings.md](d
 - **Valideringsfel fäller körningen hela vägen** — Consumer avslutar med felkod om datan inte kom fram korrekt (i alla tre steg), och orkestratorn inspekterar barnens exit-status i stället för att bara vänta in dem. Tidigare kunde en körning som larmade om trasig data ändå skriva ut en komplett tabell med exit 0.
 - **17 automatiska tester** — enhetstester för statistiken och anslutningstimeouten, plus integrationstester som kör de riktiga binärerna som separata processer. De som vaktar en tidigare bugg är verifierade som äkta skydd: de faller när motsvarande fix backas.
 - **Rent under valgrind och AddressSanitizer** — noll fel, noll läckor och inga kvarglömda filbeskrivare i alla sex binärer. ASan verifierades med en positiv kontroll, så det rena resultatet betyder att verktyget tittade, inte att det var avstängt.
-- **Synkroniseringen provocerad** — ~1,5 miljarder elementjämförelser med båda processerna låsta till samma kärna (Producer avbryts mitt i skrivningen) utan en enda avvikelse.
+- **Synkroniseringen provocerad** — ~1,5 miljarder elementjämförelser (varje element, varje varv, i en fullvaliderande testkopia) med båda processerna låsta till samma kärna så att Producer avbryts mitt i skrivningen. Inte en enda avvikelse.
 
 ## Bygga och köra
 

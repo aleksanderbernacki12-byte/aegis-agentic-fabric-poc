@@ -186,16 +186,22 @@ ASan täcker stack- och global-överskridningar som valgrind missar. Värt att v
 
 ThreadSanitizer kördes **inte**, och det är ett medvetet val: TSan ser bara trådar inom en process. Vår samtidighet ligger mellan två processer via delat minne och POSIX-semaforer, och TSan kan inte instrumentera motparten — ett rent resultat hade varit innehållslöst.
 
-Det som faktiskt prövar happens-before-garantin (`sem_post` → `sem_wait`) är att tvinga fram ogynnsam interleaving. Consumer validerar *varje* element i varje varv, så en bruten synkronisering skulle synas som trasig data:
+Det som faktiskt prövar happens-before-garantin (`sem_post` → `sem_wait`) är att tvinga fram ogynnsam interleaving och sedan kontrollera att Consumer ser exakt det Producer skrev.
+
+> **Rättelse 2026-09-18.** Den första versionen av det här avsnittet påstod att Consumer validerar *varje* element i varje varv, och räknade därför fram "~1,5 miljarder elementjämförelser". Det var fel: `shm_consumer` kontrollerar bara **första och sista** elementet ([shm_consumer.rs:88](../steg3-benchmarking/src/bin/shm_consumer.rs#L88)), så körningen omfattade i själva verket ~520 000 jämförelser. Sista elementet är det som skrivs sist och därför det känsligaste enskilda provet, men en trasig mitt hade inte synts. Upptäckt när consumerns kod lästes om i samband med fynd 18. Tabellen nedan är en ny körning som gör det som ursprungligen påstods.
+
+Körningen gjordes i en slaskkopia där Consumer jämför **varje** element mot förväntat värde i varje varv. Produktionsbinären ändrades inte: fullvalidering inuti den tidtagna loopen skulle blåsa upp Zero-Copy-latensen och förvränga benchmarken.
+
+**Positiv kontroll först:** en Consumer vars förväntan avviker på element 500 (ett mittenelement som först/sist-kontrollen aldrig ser) larmade på 4 av 4 varv. Fullvalideringen tittar alltså bevisligen på mitten.
 
 | Uppsättning | Varv | Elementjämförelser | Valideringsfel |
 |---|---|---|---|
-| 8 KB, båda processerna låsta till kärna 0 | 50 000 | 50 000 000 | 0 |
-| 1 MB, båda låsta till kärna 0 | 5 000 | 625 000 000 | 0 |
-| 1 MB, låsta till olika kärnor | 5 000 | 625 000 000 | 0 |
-| 8 KB, båda låsta till kärna 0 | 200 000 | 200 000 000 | 0 |
+| 8 KB, båda processerna låsta till kärna 0 | 50 000 | 50 001 000 | 0 |
+| 1 MB, båda låsta till kärna 0 | 5 000 | 625 125 000 | 0 |
+| 1 MB, låsta till olika kärnor | 5 000 | 625 125 000 | 0 |
+| 8 KB, båda låsta till kärna 0 | 200 000 | 200 001 000 | 0 |
 
-Samma kärna är det hårdare fallet: Producern blir avbruten mitt i sin skrivning och Consumer schemaläggs in i luckan. Totalt ~1,5 miljarder jämförelser utan en enda avvikelse.
+(Jämförelserna inkluderar warm-up-varvet.) Samma kärna är det hårdare fallet: Producern blir avbruten mitt i sin skrivning och Consumer schemaläggs in i luckan. Totalt ~1,5 miljarder elementjämförelser utan en enda avvikelse.
 
 ## Två falska spår från riggen (värda att känna igen)
 
@@ -228,6 +234,34 @@ Tidsgränsen skiljer sig mellan stegen, medvetet:
 **Verifierat:**
 - Båda producers utan någon Consumer: exit 1 med `Timeout efter 10s: ingen Consumer anslöt` (steg 3, uppmätt väntetid 10,011 s) respektive `Timeout efter 60s` plus en ledtråd om att starta Consumer (steg 2).
 - Två nya enhetstester per bibliotek, båda kontrollerade mot backad fix. **Utan tidsgräns** (ursprungsbuggen) faller `accept_ger_upp_efter_tidsgransen` efter 5 s med `accept_with_timeout hängde` — testet kör funktionen i en egen tråd just för att en regression ska ge ett *fel* och inte ett test som hänger. **Med en naiv icke-blockerande accept** som ger upp vid första `WouldBlock` faller `accept_tar_emot_en_sen_men_giltig_anslutning`.
+
+## 18. Mätbrus: SOL-kvoten och de absoluta siffrorna varierar mellan körtillfällen
+
+Upptäckt under regressionskörningen för fynd 17. Koden är orörd på shm-vägen, men siffrorna skilde sig kraftigt från tidigare dagar:
+
+| 500 MB | 2026-09-16/17 | 2026-09-18 |
+|---|---|---|
+| Zero-Copy | ~28 900 MB/s | 50 258 MB/s |
+| TCP | ~2 000 MB/s | 4 131 MB/s |
+| Hastighetsfördel | 14,5× | 12,2× |
+| SOL-referens (skrivbandbredd) | ~29 000 MB/s | 38 452 MB/s |
+
+Samma VM-specifikation båda gångerna (8 vCPU, ~4 GB, kernel 6.12.76-linuxkit). Det som skilde var att Docker Desktop hade startats om. På Apple Silicon placerar macOS VM:ens vCPU-trådar på prestanda- eller effektivitetskärnor efter systemets läge, så samma VM kan få mycket olika minnesbandbredd vid olika tillfällen.
+
+Att Zero-Copy den dagen mättes till **130 % av sitt eget tak** visade att jämförelsen dessutom var skev: benchmarken och SOL-referensen hade körts vid olika tillfällen. Körda direkt efter varandra, tre gånger:
+
+| Omgång | SOL 500 MB | Zero-Copy 500 MB | Kvot |
+|---|---|---|---|
+| 1 | 36 441 MB/s | 33 719 MB/s | 93 % |
+| 2 | 35 564 MB/s | 33 559 MB/s | 94 % |
+| 3 | 35 341 MB/s | 40 079 MB/s | 113 % |
+
+Två slutsatser:
+
+1. **SOL-kvoten ligger typiskt kring 85–95 %**, i linje med [speed-of-light-analysis.md](speed-of-light-analysis.md). Men den är inte ett precist mått, eftersom en enskild 500 MB-körning (50 varv) kan hamna 15–20 % fel åt båda hållen. Taket och mätningen måste köras omedelbart efter varandra för att kvoten ska betyda något.
+2. **Absoluta tal och hastighetsfördelen beror på körtillfället.** Hastighetsfördelen vid 10–500 MB har uppmätts till mellan 10× och 15× beroende på dag. Den kvalitativa slutsatsen (TCP:s dubbla kopiering gör gapet ~10× eller större från 10 MB och uppåt) står sig i alla körningar. Ett enskilt tal som "14,6×" gör det inte.
+
+**Inte åtgärdat i koden.** Den naturliga åtgärden är att låta benchmarken själv mäta SOL-taket omväxlande med sina egna körningar och rapportera spridning över flera körningar. Det ändrar metodiken bakom siffror som redan används i whitepaper och presentation, så det är ett beslut som inte ska fattas i förbigående.
 
 ## Vad som INTE åtgärdades
 
