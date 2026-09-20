@@ -93,7 +93,7 @@ Vår egen dokumentation råkar undvika det genom att rekommendera `--ipc=host` (
 
 ## 9. Negativt resultat: timeout-fixen från omgång 1 är signalrobust
 
-`sem_timedwait` kan enligt POSIX returnera `EINTR`, och min fix från omgång 1 behandlar allt utom `ETIMEDOUT` som ett hårt fel — vilket skulle avbryta en benchmark på en spurios signal. Testade genom att skicka `SIGSTOP` + `SIGCONT` till en Producer som satt i `sem_timedwait`: **ingen `EINTR`**, väntan återupptogs korrekt och timeouten löpte ut som den skulle.
+`sem_timedwait` kan enligt POSIX returnera `EINTR`, och fixen från omgång 1 behandlar allt utom `ETIMEDOUT` som ett hårt fel — vilket skulle avbryta en benchmark på en spurios signal. Testade genom att skicka `SIGSTOP` + `SIGCONT` till en Producer som satt i `sem_timedwait`: **ingen `EINTR`**, väntan återupptogs korrekt och timeouten löpte ut som den skulle.
 
 Kvarstående teoretisk risk: signaler med en installerad hanterare (t.ex. `SIGPROF` under en profilerare) kan fortfarande ge `EINTR`. Inte åtgärdat, eftersom binärerna inte installerar några egna hanterare och det inte gick att framkalla i praktiken.
 
@@ -256,10 +256,23 @@ Att Zero-Copy den dagen mättes till **130 % av sitt eget tak** visade att jämf
 | 2 | 35 564 MB/s | 33 559 MB/s | 94 % |
 | 3 | 35 341 MB/s | 40 079 MB/s | 113 % |
 
-Två slutsatser:
+En tredje körning, 2026-09-20 via `scripts/reproduce.sh` (som mäter taket omedelbart före sviten), föll utanför båda de tidigare spannen:
 
-1. **SOL-kvoten ligger typiskt kring 85–95 %**, i linje med [speed-of-light-analysis.md](speed-of-light-analysis.md). Men den är inte ett precist mått, eftersom en enskild 500 MB-körning (50 varv) kan hamna 15–20 % fel åt båda hållen. Taket och mätningen måste köras omedelbart efter varandra för att kvoten ska betyda något.
+| 500 MB | Värde |
+|---|---|
+| SOL-referens | 41 098 MB/s |
+| Zero-Copy | 26 690 MB/s (**65 % av taket**) |
+| Zero-Copy p99 | 164,6 ms (mot ~15 ms i en lugn körning) |
+| TCP p99 | 1,04 s |
+| Hastighetsfördel | 15,3× |
+
+Den uppblåsta p99:an tyder på att värden var upptagen under körningen, vilket drar upp medelvärdet och därmed trycker ner kvoten. Det är en hypotes, inte något jag verifierat: jag mätte inte värdlasten samtidigt.
+
+Tre slutsatser:
+
+1. **SOL-kvoten vid 500 MB har uppmätts mellan 65 % och 113 %** i enskilda körningar, med de flesta värdena kring 85–95 % (jämför [speed-of-light-analysis.md](speed-of-light-analysis.md)). Att köra taket omedelbart intill mätningen är nödvändigt men inte tillräckligt: 50 varv räcker inte för ett stabilt medelvärde när värden är ojämnt belastad.
 2. **Absoluta tal och hastighetsfördelen beror på körtillfället.** Hastighetsfördelen vid 10–500 MB har uppmätts till mellan 9× och 15×, och det skiljer inte bara mellan dagar: två fullständiga körningar samma dag, en timme isär och med oförändrad kod på mätvägen, gav 10,2–12,2× respektive 9,0–9,2× (den senare vid regressionen för fynd 19). Den kvalitativa slutsatsen står sig i alla körningar: TCP:s dubbla kopiering gör gapet ungefär en storleksordning från 10 MB och uppåt. Ett enskilt tal som "14,6×" gör det inte.
+3. **En trovärdig siffra kräver upprepning.** Innan materialet uppdateras bör sviten köras flera gånger, med spridning rapporterad i stället för ett enskilt värde, och helst på en maskin som inte gör annat samtidigt.
 
 **Inte åtgärdat i koden.** Den naturliga åtgärden är att låta benchmarken själv mäta SOL-taket omväxlande med sina egna körningar och rapportera spridning över flera körningar. Det ändrar metodiken bakom siffror som redan används i whitepaper och presentation, så det är ett beslut som inte ska fattas i förbigående.
 
