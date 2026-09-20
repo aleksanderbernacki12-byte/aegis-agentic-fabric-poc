@@ -14,7 +14,7 @@ jobs:
       matrix:
         paket: [steg1-zero-copy-ipc, steg2-tcp-baseline, steg3-benchmarking]
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       # Versionen kommer från rust-toolchain.toml i repo-roten.
       - name: Verktygskedja
