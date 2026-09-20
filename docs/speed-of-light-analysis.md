@@ -5,7 +5,7 @@
 
 ## Sammanfattning
 
-Aegis Agentic Fabric-arkitekturen (POSIX-delat minne + `mmap`, se [Steg 1](../steg1-zero-copy-ipc/)) slår en traditionell TCP-baserad överföring (se [Steg 2](../steg2-tcp-baseline/)) med **1,4x till 14,4x**, beroende på datastorlek, och når **85–90 % av den uppmätta fysiska skriv-bandbredden** i testmiljön vid payloads från 10 MB och uppåt. Gapet mot TCP växer med datastorleken eftersom TCP:s dubbla kärnkopiering (user→kernel, kernel→user) är en kostnad som skalar linjärt med datamängden, medan zero-copy helt saknar den kostnaden.
+Aegis Agentic Fabric-arkitekturen (POSIX-delat minne + `mmap`, se [Steg 1](../steg1-zero-copy-ipc/)) slår en traditionell TCP-baserad överföring (se [Steg 2](../steg2-tcp-baseline/)) med **omkring 1,5x vid 800 KB och 10–14x från 10 MB och uppåt** (medianer över sju körningar, se [mätserien](#upprepad-mätserie-7-körningar-2026-09-20)). Vid payloads från 10 MB är zero-copy dessutom **inte möjlig att skilja från en ren minnesskrivning** — den ligger på 92–102 % av den uppmätta skrivbandbredden, alltså vid sitt eget tak. Gapet mot TCP växer med datastorleken eftersom TCP:s dubbla kärnkopiering (user→kernel, kernel→user) är en kostnad som skalar linjärt med datamängden, medan zero-copy helt saknar den kostnaden.
 
 ## Testmiljö
 
@@ -28,7 +28,7 @@ Aegis Agentic Fabric-arkitekturen (POSIX-delat minne + `mmap`, se [Steg 1](../st
 - **Process-isolering bevarad:** Producer och Consumer körs som riktiga, separata OS-processer för båda metoderna (inte trådar) — annars hade "zero-copy" inte testat något verkligt.
 - **SOL-referens:** en fristående mikrobenchmark (`sol_reference.rs`) som medvetet replikerar exakt samma minnesåtkomstmönster som Producer (beräkna och skriva, inget källminne läses) — en generisk `memcpy`-baserad referens hade undervärderat taket med ~2x eftersom en kopiering både läser och skriver.
 
-## Resultat: Zero-Copy vs TCP
+## Resultat: Zero-Copy vs TCP (enskild körning, 2026-09-16)
 
 | Storlek | Metod | Avg latens | p99 latens | Throughput | Zero-Copy snabbare |
 |---|---|---|---|---|---|
@@ -43,7 +43,7 @@ Aegis Agentic Fabric-arkitekturen (POSIX-delat minne + `mmap`, se [Steg 1](../st
 
 Iterationer: 10 000 (800 KB), 2 000 (10 MB), 200 (100 MB), 50 (500 MB) — skalat ner för att hålla total körtid rimlig, se motivering i `steg3-benchmarking/src/lib.rs`.
 
-## Resultat: Speed-of-Light-referens
+## Resultat: Speed-of-Light-referens (samma körning)
 
 Ren skrivbandbredd i samma miljö, samma minnesmönster som Producer:
 
@@ -54,16 +54,43 @@ Ren skrivbandbredd i samma miljö, samma minnesmönster som Producer:
 | 100 MB | 29 396,5 MB/s | 26 524,8 MB/s | 90,2 % |
 | 500 MB | 29 284,8 MB/s | 25 559,5 MB/s | 87,3 % |
 
+## Upprepad mätserie (7 körningar, 2026-09-20)
+
+Tabellerna ovan är **en** körning. Eftersom både absoluta tal och kvoter visade sig variera kraftigt mellan körtillfällen (se fynd 18 i [robustness-findings.md](robustness-findings.md)) kördes hela sviten sju gånger i följd, med SOL-taket mätt omedelbart före varje benchmark. Samma låsta container (`rust:1.98.1`), samma maskin.
+
+| Storlek | Hastighetsfördel: median (spann) | Zero-Copy MB/s: median (spann) | Andel av uppmätt skrivbandbredd: median (spann) |
+|---|---|---|---|
+| 800 KB | **1,5x** (1,4–1,7) | 20 491 (19 517–22 472) | 42 % (39–67) |
+| 10 MB | **9,8x** (8,3–12,5) | 43 584 (34 718–44 807) | 92 % (88–100) |
+| 100 MB | **10,7x** (9,7–11,9) | 45 648 (40 502–48 796) | 99 % (85–124) |
+| 500 MB | **14,1x** (9,8–18,9) | 46 401 (33 275–48 632) | 102 % (68–160) |
+
+Hastighetsfördel per körning, för den som vill se spridningen rå:
+
+| Storlek | Körning 1–7 |
+|---|---|
+| 800 KB | 1,7 · 1,5 · 1,4 · 1,5 · 1,7 · 1,4 · 1,4 |
+| 10 MB | 10,7 · 12,5 · 9,8 · 11,5 · 9,3 · 8,3 · 9,6 |
+| 100 MB | 9,7 · 11,9 · 10,6 · 11,5 · 11,6 · 10,7 · 10,0 |
+| 500 MB | 17,1 · 15,3 · 18,9 · 11,8 · 14,1 · 11,1 · 9,8 |
+
+Tre saker följer av serien:
+
+1. **Medianerna ligger nära de ursprungliga siffrorna.** 14,1x vid 500 MB mot 14,4x i den enskilda körningen. Det tidigare talet var alltså inte fel, men det presenterades utan spridning, och spridningen är stor: 9,8–18,9x vid samma storlek.
+2. **Zero-copy når sitt tak vid ≥10 MB.** Medianandelen är 92–102 % av en ren skrivloop. Tidigare formulerades detta som 85–90 %; den försiktigare siffran kom från en enskild körning.
+3. **SOL-kvoten är ingen hård gräns som den mäts här.** Enskilda körningar hamnar över 100 % (upp till 160 % vid 500 MB), vilket betyder att referensen och mätningen inte är tillräckligt samstämmiga för att citeras som en exakt procentsats. Rätt slutsats är kvalitativ: *från 10 MB och uppåt kostar zero-copy ungefär vad det kostar att skriva datan en gång, vilket är det teoretiska golvet.* Att få ett procenttal som håller streck kräver en mätvärd där bägge körs under kontrollerade förhållanden, inte en bärbar dator med annat igång.
+
 ## Insikter
 
 1. **Vid små payloads (800 KB) dominerar handslags-overheaden, inte kopieringskostnaden.** Båda metoderna gör en tur-och-retur med jämförbar syscall-kostnad (futex för semaforer, socket-syscalls för TCP), så skillnaden är bara 1,4x och zero-copy utnyttjar bara 42 % av sitt eget SOL-tak.
-2. **Från 10 MB och uppåt dominerar TCP:s dubbla kärnkopiering**, och den kostnaden skalar linjärt med datastorleken medan zero-copy-kostnaden i praktiken är konstant per byte (ren minnesskrivning). Det är därför hastighetsfördelen växer till 11–14x.
-3. **Zero-copy-mekanismen i sig är nära optimal** (85–90 % av uppmätt SOL vid realistiska storlekar) — resterande gap är semaforernas syscall-overhead, inte en arkitektonisk begränsning. Det finns med andra ord inte mycket kvar att vinna på mjukvarusidan inom den här designen; nästa vinst måste komma från att eliminera syscall-overheaden helt (t.ex. busy-polling, io_uring, eller — i linje med nästa fas av projektet — hårdvarunära synkronisering).
+2. **Från 10 MB och uppåt dominerar TCP:s dubbla kärnkopiering**, och den kostnaden skalar linjärt med datastorleken medan zero-copy-kostnaden i praktiken är konstant per byte (ren minnesskrivning). Det är därför hastighetsfördelen växer till omkring 10–14x.
+3. **Zero-copy-mekanismen i sig är nära optimal** (92–102 % av uppmätt SOL vid realistiska storlekar, median över sju körningar) — resterande gap är semaforernas syscall-overhead, inte en arkitektonisk begränsning. Det finns med andra ord inte mycket kvar att vinna på mjukvarusidan inom den här designen; nästa vinst måste komma från att eliminera syscall-overheaden helt (t.ex. busy-polling, io_uring, eller — i linje med nästa fas av projektet — hårdvarunära synkronisering).
 4. **TCP:s genomströmning planar ut (~2 200–2 300 MB/s) och blir t.o.m. mer instabil vid 500 MB** (p99 mer än dubbelt så hög som snittet) — ett tecken på buffertbegränsningar och schemaläggningsjitter i nätverksstacken som inte finns i den mycket enklare zero-copy-vägen.
 
 ## Kända begränsningar i denna mätning
 
 - **Virtualiserad miljö** (Docker Desktop-VM på Apple Silicon), inte bare-metal målhårdvara — absoluta tal är interna referenspunkter, inte hårdvaruspecifikationer.
+- **Stora variationer mellan körtillfällen** — hastighetsfördelen vid 500 MB varierade mellan 9,8x och 18,9x över sju körningar på samma maskin med oförändrad kod. Enskilda tal från en enskild körning säger därför lite; använd medianerna och ange spannet.
 - **p99 vid 500 MB är brusig** (bara 50 mätta varv ger ett osäkert percentil-estimat) — bekräftat tillräckligt för att visa trenden, men bör inte citeras som en exakt tail-latenssiffra.
 - **Loopback-TCP, inte ett verkligt nätverk** — en riktig nätverkslänk (Ethernet/5G) hade adderat ytterligare latens ovanpå kopieringskostnaden, vilket bara hade förstärkt zero-copy-fördelen.
 - **Enkeltrådad, en Producer/Consumer-relation** — inget testat kring samtidiga läsare/skrivare eller flera agenter, vilket blir relevant för en verklig multi-agent-fabric.
