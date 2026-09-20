@@ -1,6 +1,6 @@
 # Aegis Agentic Fabric — Proof of Concept
 
-Zero-copy IPC via delat minne för AI-agent-kommunikation, benchmarkat mot en traditionell TCP-baserad nätverksstack. Full bakgrund och rollbeskrivning finns i [kontextdokument.md](kontextdokument.md).
+Zero-copy IPC via delat minne för AI-agent-kommunikation, benchmarkat mot en traditionell TCP-baserad nätverksstack. Full bakgrund och avgränsningar finns i [kontextdokument.md](kontextdokument.md).
 
 **Status:** Steg 1–3 slutförda och verifierade på Linux (aarch64, container). Nästa fas (kisel-/firmwarenivå) är inte påbörjad — se [docs/speed-of-light-analysis.md](docs/speed-of-light-analysis.md#nästa-steg).
 
@@ -76,3 +76,7 @@ Flaggan behövs **bara** när Producer och Consumer körs i **separata** contain
 - [Presentation (Slides)](https://claude.ai/artifact/EZXQ5Uk1C9d6f8WUsX6hKB)
 
 Båda är privata artefakter — dela via sidans delningsmeny om någon annan ska kunna öppna dem.
+
+## Licens
+
+Proprietärt, med ensamrätt — se [LICENSE](LICENSE). Repot delas för utvärdering, inte för användning eller vidaredistribution.
