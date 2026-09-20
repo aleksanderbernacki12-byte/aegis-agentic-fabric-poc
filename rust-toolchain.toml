@@ -1,0 +1,5 @@
+# Resultaten i docs/ är mätta med den här versionen. Utan låsning bygger
+# nästa person med en annan kompilator än den som står i mätprotokollet.
+[toolchain]
+channel = "1.98.1"
+components = ["clippy"]

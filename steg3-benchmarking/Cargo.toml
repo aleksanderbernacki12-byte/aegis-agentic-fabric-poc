@@ -2,6 +2,8 @@
 name = "aegis-benchmarking"
 version = "0.1.0"
 edition = "2021"
+# PoC-paket, inte avsedda för crates.io.
+publish = false
 
 [[bin]]
 name = "benchmark"

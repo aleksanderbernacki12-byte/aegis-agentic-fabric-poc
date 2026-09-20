@@ -1,0 +1,35 @@
+name: CI
+
+on: [push, pull_request]
+
+# Mätsviten körs medvetet INTE här. Den är brusig på delad CI-hårdvara och
+# allokerar 500 MB i /dev/shm; siffror därifrån vore missvisande. Kör
+# scripts/reproduce.sh lokalt för mätningar.
+jobs:
+  test:
+    name: ${{ matrix.paket }}
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        paket: [steg1-zero-copy-ipc, steg2-tcp-baseline, steg3-benchmarking]
+    steps:
+      - uses: actions/checkout@v4
+
+      # Versionen kommer från rust-toolchain.toml i repo-roten.
+      - name: Verktygskedja
+        run: rustc --version && cargo --version
+
+      - name: Bygg
+        working-directory: ${{ matrix.paket }}
+        run: cargo build --release
+
+      - name: Clippy
+        working-directory: ${{ matrix.paket }}
+        run: cargo clippy --release --all-targets -- -D warnings
+
+      # Testerna startar riktiga processer och använder POSIX-delat minne
+      # och semaforer, så de kräver Linux.
+      - name: Tester
+        working-directory: ${{ matrix.paket }}
+        run: cargo test --release

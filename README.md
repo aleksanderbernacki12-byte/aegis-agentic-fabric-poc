@@ -13,6 +13,8 @@ Zero-copy IPC via delat minne för AI-agent-kommunikation, benchmarkat mot en tr
 | [steg3-benchmarking/](steg3-benchmarking/) | Automatiserad benchmark-svit: Zero-Copy vs TCP över 4 payload-storlekar (800 KB–500 MB), plus en Speed-of-Light-referens |
 | [docs/speed-of-light-analysis.md](docs/speed-of-light-analysis.md) | Fullständig metodik, rådata, SOL-analys och kända begränsningar |
 | [docs/robustness-findings.md](docs/robustness-findings.md) | Stresstestning: krascher, race conditions, felaktig indata — fynd, åtgärder och verifiering |
+| [scripts/reproduce.sh](scripts/reproduce.sh) | Bygger, lintar, testar och mäter allt i en låst container med ett kommando |
+| [.github/workflows/ci.yml](.github/workflows/ci.yml) | CI: bygg, clippy och alla tester på Linux vid varje push (mätsviten körs medvetet inte där) |
 
 ## Resultat i korthet
 
@@ -25,7 +27,7 @@ Zero-copy IPC via delat minne för AI-agent-kommunikation, benchmarkat mot en tr
 
 Full metodik och begränsningar (virtualiserad testmiljö, p99-brus vid 500 MB, m.m.) i [docs/speed-of-light-analysis.md](docs/speed-of-light-analysis.md).
 
-**Mätbrus:** tabellen är en enskild körning. De absoluta siffrorna och hastighetsfördelen varierar mellan körtillfällen i den virtualiserade miljön: vid 10–500 MB har fördelen uppmätts till mellan 9× och 15× beroende på körning (även samma dag), och SOL-kvoten ligger typiskt på 85–95 % när taket mäts direkt intill, men en enskild 500 MB-körning (50 varv) kan avvika 15–20 % åt båda hållen. Se fynd 18 i [docs/robustness-findings.md](docs/robustness-findings.md).
+**Mätbrus:** tabellen är en enskild körning. De absoluta siffrorna och hastighetsfördelen varierar mellan körtillfällen i den virtualiserade miljön: vid 10–500 MB har fördelen uppmätts till mellan 9× och 15× beroende på körning (även samma dag), och SOL-kvoten vid 500 MB mellan 65 % och 113 %, med de flesta värdena kring 85–95 %. Enskilda körningar säger alltså lite; spridningen behöver rapporteras. Se fynd 18 i [docs/robustness-findings.md](docs/robustness-findings.md).
 
 ## Robusthet
 
@@ -46,10 +48,18 @@ Stresstestat i fem omgångar 2026-09-16–18 (se [docs/robustness-findings.md](d
 Varje `stegN`-mapp är ett eget Cargo-paket. Kör på Linux (eller i en container på macOS/Windows):
 
 ```bash
-docker run -it --ipc=host -v "$(pwd)":/workspace -w /workspace rust:latest bash
+./scripts/reproduce.sh        # bygger, kör alla tester och hela mätsviten i en låst container
+```
+
+Eller manuellt, om du vill gräva i enskilda binärer:
+
+```bash
+docker run -it --ipc=host -v "$(pwd)":/workspace -w /workspace rust:1.98.1 bash
 cd steg1-zero-copy-ipc && cargo build --release   # eller steg2-tcp-baseline / steg3-benchmarking
 cargo test --release                              # testerna startar riktiga processer, så de kräver Linux
 ```
+
+Versionen är låst i [rust-toolchain.toml](rust-toolchain.toml) och i containertaggen, eftersom mätprotokollet i [docs/](docs/) gäller just rustc 1.98.1.
 
 Se respektive mapps källkodskommentarer för körinstruktioner per binär (`producer`/`consumer` i steg 1–2, `benchmark`/`sol_reference` i steg 3).
 
