@@ -5,7 +5,7 @@
 
 ## Sammanfattning
 
-Aegis Agentic Fabric-arkitekturen (POSIX-delat minne + `mmap`, se [Steg 1](../steg1-zero-copy-ipc/)) slår en traditionell TCP-baserad överföring (se [Steg 2](../steg2-tcp-baseline/)) med **omkring 1,5x vid 800 KB och 11–12x från 10 MB och uppåt** (medianer över nio körningar, se [mätserien](#upprepad-mätserie-7-körningar-2026-09-20) och [de kompletterande körningarna](#två-kompletterande-körningar-2026-09-30)). Vid payloads från 10 MB är zero-copy dessutom **inte möjlig att skilja från en ren minnesskrivning** — den ligger på 92–102 % av den uppmätta skrivbandbredden (median över de sju första körningarna), alltså vid sitt eget tak. Fördelen växer fram till omkring 10 MB och planar sedan ut. Under det dominerar handslagets fasta kostnad. Över det dominerar kopieringen: TCP kopierar datan två gånger genom kärnan (user→kernel, kernel→user), zero-copy skriver den en gång, och eftersom båda kostnaderna växer linjärt med datamängden blir kvoten mellan dem ungefär konstant.
+Aegis Agentic Fabric-arkitekturen (POSIX-delat minne + `mmap`, se [Steg 1](../steg1-zero-copy-ipc/)) slår en traditionell TCP-baserad överföring (se [Steg 2](../steg2-tcp-baseline/)) med **omkring 1,5x vid 800 KB och 11–12x från 10 MB och uppåt** (medianer över tio körningar, se [mätserien](#upprepad-mätserie-7-körningar-2026-09-20) och [de kompletterande körningarna](#tre-kompletterande-körningar-2026-09-30)). Vid payloads från 10 MB är zero-copy dessutom **inte möjlig att skilja från en ren minnesskrivning** — den ligger på 92–102 % av den uppmätta skrivbandbredden (median över de sju första körningarna), alltså vid sitt eget tak. Fördelen växer fram till omkring 10 MB och planar sedan ut. Under det dominerar handslagets fasta kostnad. Över det dominerar kopieringen: TCP kopierar datan två gånger genom kärnan (user→kernel, kernel→user), zero-copy skriver den en gång, och eftersom båda kostnaderna växer linjärt med datamängden blir kvoten mellan dem ungefär konstant.
 
 ## Testmiljö
 
@@ -80,52 +80,49 @@ Tre saker följer av serien:
 2. **Zero-copy når sitt tak vid ≥10 MB.** Medianandelen är 92–102 % av en ren skrivloop. Tidigare formulerades detta som 85–90 %; den försiktigare siffran kom från en enskild körning.
 3. **SOL-kvoten är ingen hård gräns som den mäts här.** Enskilda körningar hamnar över 100 % (upp till 160 % vid 500 MB), vilket betyder att referensen och mätningen inte är tillräckligt samstämmiga för att citeras som en exakt procentsats. Rätt slutsats är kvalitativ: *från 10 MB och uppåt kostar zero-copy ungefär vad det kostar att skriva datan en gång, vilket är det teoretiska golvet.* Att få ett procenttal som håller streck kräver en mätvärd där bägge körs under kontrollerade förhållanden, inte en bärbar dator med annat igång.
 
-## Två kompletterande körningar (2026-09-30)
+## Tre kompletterande körningar (2026-09-30)
 
-Sviten kördes om två gånger i följd via `scripts/reproduce.sh`, med oförändrad kod sedan mätserien. Samma container, samma maskin, taket mätt omedelbart före varje benchmark.
+Sviten kördes om tre gånger via `scripts/reproduce.sh`, med oförändrad mätkod sedan mätserien. Körning 8 och 9 gick i följd. Körning 10 gick cirka 45 minuter senare, som verifiering av att skriptet sparar rådata; den enda ändringen var i skriptet, därav `-dirty` i filen. Rådata för alla tre finns i [matningar/](../matningar/).
 
-| Storlek | Körning 8: fördel | Körning 8: andel av tak | Körning 9: fördel | Körning 9: andel av tak |
-|---|---|---|---|---|
-| 800 KB | 1,8x | 44 % | 1,5x | 54 % |
-| 10 MB | 12,6x | 82 % | 11,3x | 91 % |
-| 100 MB | 12,6x | 104 % | 13,3x | 97 % |
-| 500 MB | 7,8x | 74 % | 11,8x | 106 % |
-
-Rådata:
-
-| Storlek | Tak (8 / 9) | Zero-Copy avg / p99 (8) | TCP avg / p99 (8) | Zero-Copy avg / p99 (9) | TCP avg / p99 (9) |
-|---|---|---|---|---|---|
-| 800 KB | 29 479 / 25 469 MB/s | 61,8 µs / 154,2 µs | 112,1 µs / 559,8 µs | 58,7 µs / 65,5 µs | 86,9 µs / 212,8 µs |
-| 10 MB | 29 431 / 28 632 MB/s | 413,2 µs / 1,214 ms | 5,189 ms / 12,315 ms | 384,0 µs / 488,5 µs | 4,325 ms / 6,131 ms |
-| 100 MB | 25 876 / 28 475 MB/s | 3,716 ms / 7,121 ms | 46,941 ms / 99,592 ms | 3,622 ms / 6,153 ms | 48,243 ms / 72,832 ms |
-| 500 MB | 17 028 / 26 402 MB/s | 39,724 ms / 261,334 ms | 308,290 ms / 647,680 ms | 17,937 ms / 28,925 ms | 211,333 ms / 322,669 ms |
-
-Körning 8 var störd: vid 500 MB var Zero-Copys p99 261 ms mot 29 ms i körning 9, och taket bara 17 GB/s mot 26 GB/s. Det är samma mönster som körningen 2026-09-20 i fynd 18 (uppblåst p99, låg kvot), och samma förbehåll gäller: värdlasten mättes inte. Den tas ändå med, eftersom att sortera bort körningar i efterhand vore att välja siffror.
-
-Absoluta tal skiljer sig också från mätserien: taket låg i dag på 17–29 GB/s, mot omkring 45 GB/s 2026-09-20 (härlett ur Zero-Copy-medianerna och andelarna ovan). Det är variationen mellan körtillfällen från fynd 18, inte en förändring i koden. Hastighetsfördelen är en kvot och påverkas mindre, men andelen av taket och alla MB/s-tal ska bara jämföras inom samma körning.
-
-**Hastighetsfördel över alla nio körningar:**
-
-| Storlek | Median (spann) | Körning 1–9 |
+| Storlek | Fördel: körning 8 · 9 · 10 | Andel av tak: körning 8 · 9 · 10 |
 |---|---|---|
-| 800 KB | **1,5x** (1,4–1,8) | 1,7 · 1,5 · 1,4 · 1,5 · 1,7 · 1,4 · 1,4 · 1,8 · 1,5 |
-| 10 MB | **10,7x** (8,3–12,6) | 10,7 · 12,5 · 9,8 · 11,5 · 9,3 · 8,3 · 9,6 · 12,6 · 11,3 |
-| 100 MB | **11,5x** (9,7–13,3) | 9,7 · 11,9 · 10,6 · 11,5 · 11,6 · 10,7 · 10,0 · 12,6 · 13,3 |
-| 500 MB | **11,8x** (7,8–18,9) | 17,1 · 15,3 · 18,9 · 11,8 · 14,1 · 11,1 · 9,8 · 7,8 · 11,8 |
+| 800 KB | 1,8x · 1,5x · 0,8x | 44 % · 54 % · 29 % |
+| 10 MB | 12,6x · 11,3x · 12,6x | 82 % · 91 % · 250 % |
+| 100 MB | 12,6x · 13,3x · 13,5x | 104 % · 97 % · 283 % |
+| 500 MB | 7,8x · 11,8x · 11,7x | 74 % · 106 % · 243 % |
 
-Medianen vid 500 MB sjönk från 14,1x till 11,8x. Den ligger nu i linje med 10 och 100 MB, vilket stämmer bättre med att fördelen planar ut när TCP:s genomströmning gör det. Andelen av taket per körning sparades inte för körning 1–7, så den medianen kan inte räknas om. Dagens åtta värden ligger inom de publicerade spannen, utom 82 % vid 10 MB i den störda körningen 8.
+Körning 8 och 10 var störda, på olika sätt. I körning 8 var Zero-Copys p99 vid 500 MB 261 ms, mot 29 ms i körning 9, och taket bara 17 GB/s. I körning 10 föll taket till 8,6–10,7 GB/s från 10 MB och uppåt medan zero-copy låg kvar på 21–29 GB/s, så kvoten hamnade på 243–283 %, långt över tidigare högsta 160 %. Vid 800 KB var zero-copy dessutom långsammare än TCP: 0,8x, med p99 535 µs mot 66 µs i körning 9.
+
+Värdlasten mättes inte, så orsaken är en hypotes: annan last på maskinen, samma mönster som i fynd 18. Båda körningarna tas ändå med, eftersom att sortera bort körningar i efterhand vore att välja siffror.
+
+Absoluta tal skiljer sig också från mätserien: taket låg i dag på 8,6–29 GB/s, mot omkring 45 GB/s 2026-09-20 (härlett ur Zero-Copy-medianerna och andelarna ovan). Det är variationen mellan körtillfällen från fynd 18, inte en förändring i koden. Hastighetsfördelen är en kvot och påverkas mindre, men andelen av taket och alla MB/s-tal ska bara jämföras inom samma körning.
+
+**Hastighetsfördel över alla tio körningar:**
+
+| Storlek | Median (spann) | Körning 1–10 |
+|---|---|---|
+| 800 KB | **1,5x** (0,8–1,8) | 1,7 · 1,5 · 1,4 · 1,5 · 1,7 · 1,4 · 1,4 · 1,8 · 1,5 · 0,8 |
+| 10 MB | **11,0x** (8,3–12,6) | 10,7 · 12,5 · 9,8 · 11,5 · 9,3 · 8,3 · 9,6 · 12,6 · 11,3 · 12,6 |
+| 100 MB | **11,6x** (9,7–13,5) | 9,7 · 11,9 · 10,6 · 11,5 · 11,6 · 10,7 · 10,0 · 12,6 · 13,3 · 13,5 |
+| 500 MB | **11,8x** (7,8–18,9) | 17,1 · 15,3 · 18,9 · 11,8 · 14,1 · 11,1 · 9,8 · 7,8 · 11,8 · 11,7 |
+
+Från 10 MB och uppåt planar fördelen ut kring 11–12x. Medianen vid 500 MB sjönk från 14,1x i mätserien till 11,8x och ligger nu i linje med 10 och 100 MB.
+
+Vid 800 KB är medianen oförändrad, 1,5x, men spannet går nu ner till 0,8x: vid så korta överföringar kan last från resten av maskinen vända resultatet.
+
+Körning 10 visar också att taket kan mätas helt fel i en störd körning. Det stärker slutsatsen från mätserien att andelen av taket är kvalitativ och inte en procentsats att citera. Andelen per körning sparades inte för körning 1–7, så den medianen kan inte räknas om.
 
 ## Insikter
 
-1. **Vid små payloads (800 KB) dominerar handslags-overheaden, inte kopieringskostnaden.** Båda metoderna gör en tur-och-retur med jämförbar syscall-kostnad (futex för semaforer, socket-syscalls för TCP), så skillnaden är bara 1,4x och zero-copy utnyttjar bara 42 % av sitt eget SOL-tak.
-2. **Från 10 MB och uppåt dominerar kopieringen, och fördelen planar ut.** TCP kopierar datan två gånger genom kärnan, zero-copy skriver den en gång (ren minnesskrivning). Båda kostnaderna växer linjärt med datastorleken, så kvoten mellan dem blir ungefär konstant: omkring 11–12x (median över nio körningar: 10,7x, 11,5x och 11,8x vid 10, 100 och 500 MB).
+1. **Vid små payloads (800 KB) dominerar handslags-overheaden, inte kopieringskostnaden.** Båda metoderna gör en tur-och-retur med jämförbar syscall-kostnad (futex för semaforer, socket-syscalls för TCP), så skillnaden är bara 1,4x och zero-copy utnyttjar bara 42 % av sitt eget SOL-tak. I en störd körning (körning 10) var zero-copy där till och med långsammare än TCP, 0,8x.
+2. **Från 10 MB och uppåt dominerar kopieringen, och fördelen planar ut.** TCP kopierar datan två gånger genom kärnan, zero-copy skriver den en gång (ren minnesskrivning). Båda kostnaderna växer linjärt med datastorleken, så kvoten mellan dem blir ungefär konstant: omkring 11–12x (median över tio körningar: 11,0x, 11,6x och 11,8x vid 10, 100 och 500 MB).
 3. **Zero-copy-mekanismen i sig är nära optimal** (92–102 % av uppmätt SOL vid realistiska storlekar, median över sju körningar) — resterande gap är semaforernas syscall-overhead, inte en arkitektonisk begränsning. Det finns med andra ord inte mycket kvar att vinna på mjukvarusidan inom den här designen; nästa vinst måste komma från att eliminera syscall-overheaden helt (t.ex. busy-polling, io_uring, eller — i linje med nästa fas av projektet — hårdvarunära synkronisering).
 4. **TCP:s genomströmning planar ut (~2 200–2 300 MB/s) och blir t.o.m. mer instabil vid 500 MB** (p99 mer än dubbelt så hög som snittet) — ett tecken på buffertbegränsningar och schemaläggningsjitter i nätverksstacken som inte finns i den mycket enklare zero-copy-vägen.
 
 ## Kända begränsningar i denna mätning
 
 - **Virtualiserad miljö** (Docker Desktop-VM på Apple Silicon), inte bare-metal målhårdvara — absoluta tal är interna referenspunkter, inte hårdvaruspecifikationer.
-- **Stora variationer mellan körtillfällen** — hastighetsfördelen vid 500 MB varierade mellan 7,8x och 18,9x över nio körningar på samma maskin med oförändrad kod. Enskilda tal från en enskild körning säger därför lite; använd medianerna och ange spannet.
+- **Stora variationer mellan körtillfällen** — hastighetsfördelen vid 500 MB varierade mellan 7,8x och 18,9x över tio körningar på samma maskin med oförändrad kod. Enskilda tal från en enskild körning säger därför lite; använd medianerna och ange spannet.
 - **p99 vid 500 MB är brusig** (bara 50 mätta varv ger ett osäkert percentil-estimat) — bekräftat tillräckligt för att visa trenden, men bör inte citeras som en exakt tail-latenssiffra.
 - **Loopback-TCP, inte ett verkligt nätverk** — en riktig nätverkslänk (Ethernet/5G) hade adderat ytterligare latens ovanpå kopieringskostnaden, vilket bara hade förstärkt zero-copy-fördelen.
 - **Enkeltrådad, en Producer/Consumer-relation** — inget testat kring samtidiga läsare/skrivare eller flera agenter, vilket blir relevant för en verklig multi-agent-fabric.

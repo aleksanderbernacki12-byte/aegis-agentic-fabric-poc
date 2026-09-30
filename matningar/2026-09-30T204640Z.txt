@@ -1,0 +1,34 @@
+Start (UTC): 2026-09-30T204640Z
+Commit: ba78807-dirty
+rustc 1.98.1 (48a229cea 2026-09-01)
+vCPU: 8
+
+=== Tak: ren skrivbandbredd (mäts direkt före benchmarken) ===
+=== SOL-referens: ren skrivbandbredd, samma mönster som Producer (denna miljö) ===
+Storlek       Bandbredd
+800 KB       27138.2 MB/s
+10 MB        10693.9 MB/s
+100 MB       10246.4 MB/s
+500 MB        8609.2 MB/s
+
+=== Mätsvit: Zero-Copy mot TCP ===
+=== Aegis Agentic Fabric — Benchmark: Zero-Copy vs TCP över flera payload-storlekar ===
+
+Storlek  Metod                 Avg            p99       Throughput   Snabbare
+------------------------------------------------------------------------------
+[800 KB] Kör Zero-Copy (10000 mätta varv + 1 warm-up)... klar.
+[800 KB] Kör TCP (10000 mätta varv + 1 warm-up)... klar.
+800 KB   Zero-Copy       102.994µs       535.25µs      7767.4 MB/s       0.8x
+         TCP              86.913µs      113.625µs      9204.6 MB/s          -
+[10 MB] Kör Zero-Copy (2000 mätta varv + 1 warm-up)... klar.
+[10 MB] Kör TCP (2000 mätta varv + 1 warm-up)... klar.
+10 MB    Zero-Copy       374.682µs      449.291µs     26689.3 MB/s      12.6x
+         TCP             4.71897ms     6.121542ms      2119.1 MB/s          -
+[100 MB] Kör Zero-Copy (200 mätta varv + 1 warm-up)... klar.
+[100 MB] Kör TCP (200 mätta varv + 1 warm-up)... klar.
+100 MB   Zero-Copy       3.44675ms     3.691416ms     29012.8 MB/s      13.5x
+         TCP           46.535323ms   107.489084ms      2148.9 MB/s          -
+[500 MB] Kör Zero-Copy (50 mätta varv + 1 warm-up)... klar.
+[500 MB] Kör TCP (50 mätta varv + 1 warm-up)... klar.
+500 MB   Zero-Copy      23.86834ms   195.505958ms     20948.3 MB/s      11.7x
+         TCP          279.350833ms   600.588375ms      1789.9 MB/s          -
