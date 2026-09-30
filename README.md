@@ -18,18 +18,18 @@ Zero-copy IPC via delat minne för AI-agent-kommunikation, benchmarkat mot en tr
 
 ## Resultat i korthet
 
-Median över sju körningar, med spann inom parentes:
+Median med spann inom parentes. Hastighetsfördelen gäller nio körningar. Andelen av skrivbandbredden gäller de sju första, eftersom den inte sparades per körning i den serien:
 
 | Storlek | Zero-Copy snabbare än TCP | Andel av uppmätt skrivbandbredd |
 |---|---|---|
-| 800 KB | 1,5× (1,4–1,7) | 42 % (39–67) |
-| 10 MB | 9,8× (8,3–12,5) | 92 % (88–100) |
-| 100 MB | 10,7× (9,7–11,9) | 99 % (85–124) |
-| 500 MB | 14,1× (9,8–18,9) | 102 % (68–160) |
+| 800 KB | 1,5× (1,4–1,8) | 42 % (39–67) |
+| 10 MB | 10,7× (8,3–12,6) | 92 % (88–100) |
+| 100 MB | 11,5× (9,7–13,3) | 99 % (85–124) |
+| 500 MB | 11,8× (7,8–18,9) | 102 % (68–160) |
 
 Vid 800 KB dominerar handslagets overhead, inte kopieringen. Från 10 MB och uppåt kostar zero-copy ungefär vad det kostar att skriva datan en gång — den ligger vid sitt eget tak, och där finns inget kvar att vinna i user-space.
 
-**Läs spannen, inte medianerna ensamma.** Samma kod på samma maskin gav mellan 9,8× och 18,9× vid 500 MB. Att enskilda körningar hamnar över 100 % av taket visar att referensmätningen inte är exakt nog att citeras som procentsats — slutsatsen är kvalitativ. Full metodik, rådata per körning och begränsningar finns i [docs/speed-of-light-analysis.md](docs/speed-of-light-analysis.md).
+**Läs spannen, inte medianerna ensamma.** Samma kod på samma maskin gav mellan 7,8× och 18,9× vid 500 MB. Att enskilda körningar hamnar över 100 % av taket visar att referensmätningen inte är exakt nog att citeras som procentsats — slutsatsen är kvalitativ. Full metodik, rådata per körning och begränsningar finns i [docs/speed-of-light-analysis.md](docs/speed-of-light-analysis.md).
 
 ## Robusthet
 
