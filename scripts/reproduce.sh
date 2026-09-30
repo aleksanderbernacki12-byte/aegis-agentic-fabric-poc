@@ -9,7 +9,8 @@
 #   ./scripts/reproduce.sh                 # allt, inklusive mätsviten (~10 min)
 #   ./scripts/reproduce.sh --utan-matning  # bara bygg, lint och tester
 #
-# Varje mätkörning sparas i matningar/<UTC-tid>.txt, med commit och miljö.
+# Varje mätkörning sparas i matningar/<UTC-tid>.txt, med commit, miljö och
+# värdens last före och efter (störda körningar ska gå att förklara).
 # Medianer över flera körningar ska kunna räknas om ur rådata; tidigare
 # sparades bara sammanfattningar och gick inte att komplettera.
 #
@@ -43,6 +44,7 @@ docker info >/dev/null 2>&1 || {
 TIDPUNKT="$(date -u +%Y-%m-%dT%H%M%SZ)"
 MATFIL="matningar/$TIDPUNKT.txt"
 COMMIT="$(git -C "$ROOT" describe --always --dirty)"
+VARDLAST_FORE="$(uptime)"
 
 # --ipc=host ger containern värdens /dev/shm. Utan den är den bara 64 MB,
 # vilket inte räcker till 500 MB-payloaden (Producer felar då med ENOSPC).
@@ -50,6 +52,7 @@ docker run --rm --ipc=host \
     -v "$ROOT":/workspace -w /workspace \
     -e PAKET="${PAKET[*]}" -e MED_MATNING="$MED_MATNING" \
     -e TIDPUNKT="$TIDPUNKT" -e MATFIL="$MATFIL" -e COMMIT="$COMMIT" \
+    -e VARDLAST_FORE="$VARDLAST_FORE" \
     "$IMAGE" bash -euo pipefail -c '
 echo "=== Miljö ==="
 rustc --version
@@ -74,6 +77,7 @@ if [[ "$MED_MATNING" == "1" ]]; then
         echo "Commit: $COMMIT"
         rustc --version
         echo "vCPU: $(nproc)"
+        echo "Värdlast innan containern startade (värdens uptime, 1/5/15 min): $VARDLAST_FORE"
         echo
         echo "=== Tak: ren skrivbandbredd (mäts direkt före benchmarken) ==="
         ./target/release/sol_reference
@@ -81,10 +85,16 @@ if [[ "$MED_MATNING" == "1" ]]; then
         echo "=== Mätsvit: Zero-Copy mot TCP ==="
         ./target/release/benchmark
     } 2>&1 | tee "/workspace/$MATFIL"
+    # Containern kör som root; värden behöver kunna lägga till lasten efter.
+    chmod a+w "/workspace/$MATFIL"
 fi
 '
 
 if [[ "$MED_MATNING" == "1" ]]; then
+    {
+        echo
+        echo "Värdlast efter (inkluderar mätningens egen last): $(uptime)"
+    } | tee -a "$ROOT/$MATFIL"
     echo
     echo "Mätningen sparad i $MATFIL"
 fi
