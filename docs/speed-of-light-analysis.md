@@ -138,4 +138,4 @@ Denna mjukvaru-PoC visar att zero-copy-arkitekturen är sund och redan nära sit
 
 - Full benchmark-svit: [steg3-benchmarking/](../steg3-benchmarking/) (`cargo run --release --bin benchmark`)
 - SOL-referens: [steg3-benchmarking/src/bin/sol_reference.rs](../steg3-benchmarking/src/bin/sol_reference.rs) (`cargo run --release --bin sol_reference`)
-- Terminalloggar från körningarna ovan finns i denna konversations historik (2026-09-16).
+- Rådata per mätkörning: [matningar/](../matningar/), en fil per körning med commit och miljö. `scripts/reproduce.sh` sparar dit automatiskt. Körning 8 och 9 (2026-09-30) finns där; körning 1–7 och den enskilda körningen 2026-09-16 sparades bara som sammanfattningarna ovan.

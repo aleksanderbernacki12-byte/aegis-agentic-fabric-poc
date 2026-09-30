@@ -9,6 +9,10 @@
 #   ./scripts/reproduce.sh                 # allt, inklusive mätsviten (~10 min)
 #   ./scripts/reproduce.sh --utan-matning  # bara bygg, lint och tester
 #
+# Varje mätkörning sparas i matningar/<UTC-tid>.txt, med commit och miljö.
+# Medianer över flera körningar ska kunna räknas om ur rådata; tidigare
+# sparades bara sammanfattningar och gick inte att komplettera.
+#
 # Obs: containern kör som root, så target/ kan bli root-ägd på Linux-värdar.
 # Kör med --user "$(id -u):$(id -g)" och CARGO_HOME i en skrivbar katalog om
 # det är ett problem.
@@ -36,11 +40,16 @@ docker info >/dev/null 2>&1 || {
     exit 1
 }
 
+TIDPUNKT="$(date -u +%Y-%m-%dT%H%M%SZ)"
+MATFIL="matningar/$TIDPUNKT.txt"
+COMMIT="$(git -C "$ROOT" describe --always --dirty)"
+
 # --ipc=host ger containern värdens /dev/shm. Utan den är den bara 64 MB,
 # vilket inte räcker till 500 MB-payloaden (Producer felar då med ENOSPC).
 docker run --rm --ipc=host \
     -v "$ROOT":/workspace -w /workspace \
     -e PAKET="${PAKET[*]}" -e MED_MATNING="$MED_MATNING" \
+    -e TIDPUNKT="$TIDPUNKT" -e MATFIL="$MATFIL" -e COMMIT="$COMMIT" \
     "$IMAGE" bash -euo pipefail -c '
 echo "=== Miljö ==="
 rustc --version
@@ -58,11 +67,24 @@ for p in $PAKET; do
 done
 
 if [[ "$MED_MATNING" == "1" ]]; then
+    mkdir -p /workspace/matningar
     cd /workspace/steg3-benchmarking
-    echo "=== Tak: ren skrivbandbredd (mäts direkt före benchmarken) ==="
-    ./target/release/sol_reference
-    echo
-    echo "=== Mätsvit: Zero-Copy mot TCP ==="
-    ./target/release/benchmark
+    {
+        echo "Start (UTC): $TIDPUNKT"
+        echo "Commit: $COMMIT"
+        rustc --version
+        echo "vCPU: $(nproc)"
+        echo
+        echo "=== Tak: ren skrivbandbredd (mäts direkt före benchmarken) ==="
+        ./target/release/sol_reference
+        echo
+        echo "=== Mätsvit: Zero-Copy mot TCP ==="
+        ./target/release/benchmark
+    } 2>&1 | tee "/workspace/$MATFIL"
 fi
 '
+
+if [[ "$MED_MATNING" == "1" ]]; then
+    echo
+    echo "Mätningen sparad i $MATFIL"
+fi
