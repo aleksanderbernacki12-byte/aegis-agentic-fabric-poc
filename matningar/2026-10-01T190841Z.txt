@@ -1,0 +1,45 @@
+Start (UTC): 2026-10-01T190841Z
+Commit: 8fcdbe9
+rustc 1.98.1 (48a229cea 2026-09-01)
+vCPU: 8
+Värdlast innan containern startade (värdens uptime, 1/5/15 min): 21:08  up 3 days, 19:28, 1 user, load averages: 5.63 4.09 3.07
+
+=== Tak: ren skrivbandbredd (mäts direkt före benchmarken) ===
+=== SOL-referens: ren skrivbandbredd, samma mönster som Producer (denna miljö) ===
+Storlek       Bandbredd
+800 KB       29438.0 MB/s
+10 MB        24082.9 MB/s
+100 MB       27632.1 MB/s
+500 MB       24024.0 MB/s
+
+=== Mätsvit: Zero-Copy mot TCP ===
+=== Aegis Agentic Fabric — Benchmark: Zero-Copy vs TCP över flera payload-storlekar ===
+
+Storlek  Metod                 Avg            p99       Throughput   Snabbare  Skrivandel
+------------------------------------------------------------------------------------------
+[800 KB] Kör Zero-Copy (10000 mätta varv + 1 warm-up)... klar.
+[800 KB] Kör ZC spin (10000 mätta varv + 1 warm-up)... klar.
+[800 KB] Kör TCP (10000 mätta varv + 1 warm-up)... klar.
+800 KB   Zero-Copy        56.296µs       92.791µs     14210.6 MB/s       2.0x      46.1 %
+         ZC spin           27.33µs        29.75µs     29271.9 MB/s       4.2x      99.2 %
+         TCP             113.782µs       354.25µs      7031.0 MB/s          -           -
+[10 MB] Kör Zero-Copy (2000 mätta varv + 1 warm-up)... klar.
+[10 MB] Kör ZC spin (2000 mätta varv + 1 warm-up)... klar.
+[10 MB] Kör TCP (2000 mätta varv + 1 warm-up)... klar.
+10 MB    Zero-Copy       446.233µs       1.6875ms     22409.8 MB/s      12.1x      91.4 %
+         ZC spin         361.458µs       659.25µs     27665.7 MB/s      15.0x      99.9 %
+         TCP            5.406237ms     6.875708ms      1849.7 MB/s          -           -
+[100 MB] Kör Zero-Copy (200 mätta varv + 1 warm-up)... klar.
+[100 MB] Kör ZC spin (200 mätta varv + 1 warm-up)... klar.
+[100 MB] Kör TCP (200 mätta varv + 1 warm-up)... klar.
+100 MB   Zero-Copy      5.212826ms    22.390917ms     19183.5 MB/s      10.0x      98.5 %
+         ZC spin        5.167292ms     6.912375ms     19352.5 MB/s      10.1x     100.0 %
+         TCP           52.028628ms    83.901875ms      1922.0 MB/s          -           -
+[500 MB] Kör Zero-Copy (50 mätta varv + 1 warm-up)... klar.
+[500 MB] Kör ZC spin (50 mätta varv + 1 warm-up)... klar.
+[500 MB] Kör TCP (50 mätta varv + 1 warm-up)... klar.
+500 MB   Zero-Copy     30.530205ms    99.577375ms     16377.2 MB/s       9.3x      99.7 %
+         ZC spin       21.833593ms    45.935292ms     22900.5 MB/s      13.0x     100.0 %
+         TCP          282.942388ms   382.258625ms      1767.1 MB/s          -           -
+
+Värdlast efter (inkluderar mätningens egen last): 21:09  up 3 days, 19:29, 1 user, load averages: 5.11 4.22 3.18

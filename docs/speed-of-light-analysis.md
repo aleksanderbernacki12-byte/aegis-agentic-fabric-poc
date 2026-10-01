@@ -5,7 +5,7 @@
 
 ## Sammanfattning
 
-Aegis Agentic Fabric-arkitekturen (POSIX-delat minne + `mmap`, se [Steg 1](../steg1-zero-copy-ipc/)) slår en traditionell TCP-baserad överföring (se [Steg 2](../steg2-tcp-baseline/)) med **omkring 1,5x vid 800 KB och 12–13x från 10 MB och uppåt** (medianer över 17 körningar, se [mätserien](#upprepad-mätserie-7-körningar-2026-09-20), [de kompletterande körningarna](#tre-kompletterande-körningar-2026-09-30) och [skrivandelen](#skrivandel-mätt-i-samma-varv-2026-10-01)). Vid payloads från 100 MB är zero-copy dessutom **inte möjlig att skilja från en ren minnesskrivning**: skrivloopen står för 99–100 % av varvet, mätt i samma varv (91 % vid 10 MB). Det är sitt eget tak. Fördelen växer fram till omkring 10 MB och planar sedan ut. Under det dominerar handslagets fasta kostnad. Över det dominerar kopieringen: TCP kopierar datan två gånger genom kärnan (user→kernel, kernel→user), zero-copy skriver den en gång, och eftersom båda kostnaderna växer linjärt med datamängden blir kvoten mellan dem ungefär konstant.
+Aegis Agentic Fabric-arkitekturen (POSIX-delat minne + `mmap`, se [Steg 1](../steg1-zero-copy-ipc/)) slår en traditionell TCP-baserad överföring (se [Steg 2](../steg2-tcp-baseline/)) med **omkring 1,5x vid 800 KB och 12–13x från 10 MB och uppåt** (medianer över 24 körningar, se [mätserien](#upprepad-mätserie-7-körningar-2026-09-20), [de kompletterande körningarna](#tre-kompletterande-körningar-2026-09-30), [skrivandelen](#skrivandel-mätt-i-samma-varv-2026-10-01) och [spin-handslaget](#spin-handslag-2026-10-01)). Med spin-handslag i stället för semaforer halveras varvet vid 800 KB (2,2x), och skrivningen blir 99 % av det. Vid payloads från 100 MB är zero-copy dessutom **inte möjlig att skilja från en ren minnesskrivning**: skrivloopen står för 99–100 % av varvet, mätt i samma varv (91 % vid 10 MB). Det är sitt eget tak. Fördelen växer fram till omkring 10 MB och planar sedan ut. Under det dominerar handslagets fasta kostnad. Över det dominerar kopieringen: TCP kopierar datan två gånger genom kärnan (user→kernel, kernel→user), zero-copy skriver den en gång, och eftersom båda kostnaderna växer linjärt med datamängden blir kvoten mellan dem ungefär konstant.
 
 ## Testmiljö
 
@@ -141,17 +141,48 @@ Den nya andelen går inte att jämföra rakt av med 92–102 % från mätserien 
 
 Körning 1–10 finns i tabellerna ovan. Fördelen planar fortfarande ut från 10 MB, nu kring 12–13x. Värdlasten låg på 1,7–5,7 (1 min) under serien; körning 14, med lägst fördel vid 500 MB (7,7x), startade vid 3,8 och slutade vid 5,7.
 
+## Spin-handslag (2026-10-01)
+
+Vid 800 KB var handslaget mer än halva varvet: två semaforoperationer och att väcka den väntande processen. Sedan commit `8fcdbe9` kan shm-binärerna i stället turas om via två atomiska räknare först i det delade minnet, var och en på en egen 128-byteslinje, som båda sidor snurrar på. Handslaget gör då inga systemanrop alls. Tidsgränsen är densamma, 10 s. Benchmarken kör spinläget som en egen rad ("ZC spin") bredvid semaforvägen, mot samma TCP-körning.
+
+Sju körningar i följd (körning 18–24), rådata i [matningar/](../matningar/):
+
+| Storlek | Varv: semaforer → spin (median) | Spin snabbare än semaforer: median (spann) | Skrivandel: semaforer → spin |
+|---|---|---|---|
+| 800 KB | 59,4 µs → 27,4 µs | **2,17x** (1,98–2,26) | 45,9 % → 99,2 % |
+| 10 MB | 379 µs → 344 µs | 1,10x (1,09–1,30) | 91,2 % → 99,9 % |
+| 100 MB | 3,63 ms → 3,80 ms | 1,01x (0,87–1,04) | 98,8 % → 100,0 % |
+| 500 MB | 22,1 ms → 18,3 ms | 1,23x (0,94–1,48) | 99,7 % → 100,0 % |
+
+Vid 800 KB halveras varvet, och skrivningen blir 99 % av det: handslaget är i praktiken borta. Från 100 MB gör spin ingen säker skillnad, eftersom handslaget redan var en försumbar del av varvet. Skillnaden vid 500 MB har ett spann som går under 1,0x och ska inte läsas som en vinst.
+
+Två förbehåll gäller:
+
+- **Spin kostar CPU.** Båda sidor snurrar på en kärna medan de väntar. Vid 800 KB är det några mikrosekunder per varv; vid 500 MB snurrar Consumer i omkring 18 ms per varv. Semaforvägen sover i stället.
+- **Jämför spin med semaforer, inte med TCP.** TCP-baslinjen väntar blockerande och har ingen motsvarande optimering (t.ex. `SO_BUSY_POLL`). Spin mot TCP vid 800 KB blev 3,2x (3,0–4,2), men den siffran blandar ihop transporten med väntesättet. Det rättvisa resultatet är spin mot semaforer på samma transport: 2,2x.
+
+**Hastighetsfördel över alla 24 körningar** (semaforvägen, mätt som förut):
+
+| Storlek | Median (spann) | Körning 18–24 |
+|---|---|---|
+| 800 KB | **1,5x** (0,8–2,0) | 1,5 · 2,0 · 1,5 · 1,5 · 1,4 · 1,5 · 1,5 |
+| 10 MB | **12,6x** (8,3–15,1) | 14,8 · 12,1 · 14,7 · 12,2 · 14,7 · 14,6 · 13,2 |
+| 100 MB | **12,4x** (8,9–16,1) | 12,5 · 10,0 · 16,1 · 15,7 · 15,3 · 15,8 · 15,4 |
+| 500 MB | **13,0x** (7,7–18,9) | 16,7 · 9,3 · 13,1 · 13,0 · 10,6 · 13,2 · 12,6 |
+
+Körning 1–17 finns i tabellerna ovan. Skrivandelen på semaforvägen över körning 11–24 (14 körningar): 45,8 %, 91,2 %, 98,8 % och 99,7 %.
+
 ## Insikter
 
-1. **Vid små payloads (800 KB) dominerar handslags-overheaden, inte kopieringskostnaden.** Båda metoderna gör en tur-och-retur med jämförbar syscall-kostnad (futex för semaforer, socket-syscalls för TCP), så skillnaden är bara 1,5x och skrivningen är bara 46 % av zero-copy-varvet; resten är handslaget. I en störd körning (körning 10) var zero-copy där till och med långsammare än TCP, 0,8x.
-2. **Från 10 MB och uppåt dominerar kopieringen, och fördelen planar ut.** TCP kopierar datan två gånger genom kärnan, zero-copy skriver den en gång (ren minnesskrivning). Båda kostnaderna växer linjärt med datastorleken, så kvoten mellan dem blir ungefär konstant: omkring 12–13x (median över 17 körningar: 12,0x, 11,9x och 13,0x vid 10, 100 och 500 MB).
-3. **Zero-copy-mekanismen i sig är nära optimal**: skrivningen är 99–100 % av varvet från 100 MB och 91 % vid 10 MB (median över sju körningar, mätt i samma varv). Resten är semaforernas syscall-overhead, inte en arkitektonisk begränsning. Det finns med andra ord inte mycket kvar att vinna på mjukvarusidan inom den här designen; nästa vinst måste komma från att eliminera syscall-overheaden helt (t.ex. busy-polling, io_uring, eller — i linje med nästa fas av projektet — hårdvarunära synkronisering).
+1. **Vid små payloads (800 KB) dominerar handslags-overheaden, inte kopieringskostnaden.** Båda metoderna gör en tur-och-retur med jämförbar syscall-kostnad (futex för semaforer, socket-syscalls för TCP), så skillnaden är bara 1,5x och skrivningen är bara 46 % av zero-copy-varvet; resten är handslaget. Med spin-handslag försvinner den kostnaden: varvet halveras och skrivningen blir 99 % av det. I en störd körning (körning 10) var zero-copy där till och med långsammare än TCP, 0,8x.
+2. **Från 10 MB och uppåt dominerar kopieringen, och fördelen planar ut.** TCP kopierar datan två gånger genom kärnan, zero-copy skriver den en gång (ren minnesskrivning). Båda kostnaderna växer linjärt med datastorleken, så kvoten mellan dem blir ungefär konstant: omkring 12–13x (median över 24 körningar: 12,6x, 12,4x och 13,0x vid 10, 100 och 500 MB).
+3. **Zero-copy-mekanismen i sig är nära optimal**: skrivningen är 99–100 % av varvet från 100 MB och 91 % vid 10 MB (median över sju körningar, mätt i samma varv). Resten var semaforernas syscall-overhead, inte en arkitektonisk begränsning, och spin-handslaget tar bort den: skrivningen blir 99–100 % av varvet vid alla storlekar. I user-space finns därmed inget kvar att vinna inom den här designen utan att betala med CPU; nästa steg är hårdvarunära synkronisering, i linje med nästa fas av projektet.
 4. **TCP:s genomströmning planar ut (~2 200–2 300 MB/s) och blir t.o.m. mer instabil vid 500 MB** (p99 mer än dubbelt så hög som snittet) — ett tecken på buffertbegränsningar och schemaläggningsjitter i nätverksstacken som inte finns i den mycket enklare zero-copy-vägen.
 
 ## Kända begränsningar i denna mätning
 
 - **Virtualiserad miljö** (Docker Desktop-VM på Apple Silicon), inte bare-metal målhårdvara — absoluta tal är interna referenspunkter, inte hårdvaruspecifikationer.
-- **Stora variationer mellan körtillfällen** — hastighetsfördelen vid 500 MB varierade mellan 7,7x och 18,9x över 17 körningar på samma maskin med oförändrad kod. Enskilda tal från en enskild körning säger därför lite; använd medianerna och ange spannet.
+- **Stora variationer mellan körtillfällen** — hastighetsfördelen vid 500 MB varierade mellan 7,7x och 18,9x över 24 körningar på samma maskin med oförändrad kod. Enskilda tal från en enskild körning säger därför lite; använd medianerna och ange spannet.
 - **p99 vid 500 MB är brusig** (bara 50 mätta varv ger ett osäkert percentil-estimat) — bekräftat tillräckligt för att visa trenden, men bör inte citeras som en exakt tail-latenssiffra.
 - **Loopback-TCP, inte ett verkligt nätverk** — en riktig nätverkslänk (Ethernet/5G) hade adderat ytterligare latens ovanpå kopieringskostnaden, vilket bara hade förstärkt zero-copy-fördelen.
 - **Enkeltrådad, en Producer/Consumer-relation** — inget testat kring samtidiga läsare/skrivare eller flera agenter, vilket blir relevant för en verklig multi-agent-fabric.
