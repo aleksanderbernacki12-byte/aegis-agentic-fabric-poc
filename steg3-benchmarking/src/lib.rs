@@ -193,6 +193,52 @@ pub fn compute_stats(latencies: &mut [Duration], bytes_per_iteration: usize) -> 
     }
 }
 
+/// Ett mätt varv. `write` är skrivloopens tid inom samma varv och
+/// rapporteras bara av Zero-Copy-vägen. Taket och varvet mäts då i samma
+/// ögonblick, så kvoten påverkas inte av att maskinens tillstånd ändras
+/// mellan två separata mätningar (fynd 18).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Sample {
+    pub total: Duration,
+    pub write: Option<Duration>,
+}
+
+/// Tolkar en rad från en Producer: `<total_ns>` eller `<total_ns> <skriv_ns>`.
+pub fn parse_sample(line: &str) -> Option<Sample> {
+    let mut fields = line.split_whitespace();
+    let total = Duration::from_nanos(fields.next()?.parse().ok()?);
+    let write = match fields.next() {
+        Some(field) => Some(Duration::from_nanos(field.parse().ok()?)),
+        None => None,
+    };
+    if fields.next().is_some() {
+        return None;
+    }
+    Some(Sample { total, write })
+}
+
+fn median(values: &mut [Duration]) -> Duration {
+    values.sort_unstable();
+    let middle = values.len() / 2;
+    if values.len().is_multiple_of(2) {
+        (values[middle - 1] + values[middle]) / 2
+    } else {
+        values[middle]
+    }
+}
+
+/// Skrivloopens andel av ett helt varv: median(skrivtid) / median(total tid).
+/// Medianer, så att enstaka störda varv inte drar kvoten. `None` om något
+/// varv saknar skrivtid (TCP-vägen) eller om det inte finns några varv.
+pub fn write_share(samples: &[Sample]) -> Option<f64> {
+    if samples.is_empty() {
+        return None;
+    }
+    let mut writes = samples.iter().map(|s| s.write).collect::<Option<Vec<_>>>()?;
+    let mut totals: Vec<Duration> = samples.iter().map(|s| s.total).collect();
+    Some(median(&mut writes).as_secs_f64() / median(&mut totals).as_secs_f64())
+}
+
 /// `accept()` med tidsgräns. `TcpListener` i std saknar en sådan, och utan
 /// den väntar Producer för evigt om Consumer aldrig startar. Lämnar
 /// `listener` i icke-blockerande läge. Körs en gång före mätloopen, så
@@ -233,14 +279,14 @@ fn binary_name(path: &Path) -> String {
 }
 
 /// Kör ett Producer/Consumer-par som separata processer och returnerar
-/// Producers per-varvs-latenser. Tar sökvägar i stället för binärnamn så
+/// Producers mätta varv. Tar sökvägar i stället för binärnamn så
 /// att tester kan köra den mot egna, avsiktligt felande binärer.
 pub fn run_method(
     producer_path: &Path,
     consumer_path: &Path,
     array_len: usize,
     iterations: usize,
-) -> io::Result<Vec<Duration>> {
+) -> io::Result<Vec<Sample>> {
     let producer_bin = binary_name(producer_path);
     let consumer_bin = binary_name(consumer_path);
 
@@ -291,13 +337,13 @@ pub fn run_method(
                 ),
             ));
         }
-        let nanos: u64 = line.trim().parse().map_err(|_| {
+        let sample = parse_sample(&line).ok_or_else(|| {
             io::Error::new(
                 io::ErrorKind::InvalidData,
                 format!("kunde inte tolka latensrad från {}: {:?}", producer_bin, line),
             )
         })?;
-        latencies.push(Duration::from_nanos(nanos));
+        latencies.push(sample);
     }
 
     // wait() ger Ok(status) även när barnet dog med felkod - statusen måste
@@ -370,6 +416,60 @@ mod tests {
         let mut latencies = vec![Duration::from_secs(1)];
         let stats = compute_stats(&mut latencies, 1_000_000);
         assert!((stats.throughput_mb_s - 1.0).abs() < f64::EPSILON);
+    }
+
+    fn sample(total: u64, write: Option<u64>) -> Sample {
+        Sample {
+            total: Duration::from_nanos(total),
+            write: write.map(Duration::from_nanos),
+        }
+    }
+
+    #[test]
+    fn rad_med_bara_total_tid_tolkas_utan_skrivtid() {
+        assert_eq!(parse_sample("1500\n"), Some(sample(1500, None)));
+    }
+
+    #[test]
+    fn rad_med_total_och_skrivtid_tolkas() {
+        assert_eq!(parse_sample("1500 1200\n"), Some(sample(1500, Some(1200))));
+    }
+
+    #[test]
+    fn felaktiga_rader_avvisas() {
+        for rad in ["", "abc", "1500 x", "1500 1200 900", "-1"] {
+            assert_eq!(parse_sample(rad), None, "{:?} skulle avvisas", rad);
+        }
+    }
+
+    #[test]
+    fn skrivandelen_ar_kvoten_mellan_medianerna() {
+        // Medianer 50 och 100: ett stort utstickande varv ska inte dra kvoten.
+        let samples = [
+            sample(100, Some(50)),
+            sample(90, Some(40)),
+            sample(10_000, Some(60)),
+        ];
+        assert_eq!(write_share(&samples), Some(0.5));
+    }
+
+    #[test]
+    fn skrivandelens_median_vid_jamnt_antal_ar_snittet_av_mittvardena() {
+        let samples = [
+            sample(100, Some(40)),
+            sample(300, Some(60)),
+            sample(200, Some(50)),
+            sample(400, Some(70)),
+        ];
+        // Medianer: total (200+300)/2 = 250, skriv (50+60)/2 = 55.
+        let share = write_share(&samples).unwrap();
+        assert!((share - 55.0 / 250.0).abs() < 1e-12, "fick {}", share);
+    }
+
+    #[test]
+    fn skrivandel_saknas_utan_skrivtider() {
+        assert_eq!(write_share(&[sample(100, None)]), None);
+        assert_eq!(write_share(&[]), None);
     }
 
     #[test]

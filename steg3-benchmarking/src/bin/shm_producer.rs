@@ -7,8 +7,9 @@
 //! en absolut timeout på väntan (se `sem_wait_with_timeout`).
 //!
 //! Skriver "READY" till stdout när uppsättningen är klar, och skriver
-//! sedan ut alla uppmätta latenser (nanosekunder, en per rad) när loopen
-//! är klar - benchmark-orkestratorn läser båda delarna.
+//! sedan ut alla uppmätta varv när loopen är klar, ett per rad: hela
+//! varvets tid och skrivloopens tid inom det, i nanosekunder
+//! (`<total> <skriv>`) - benchmark-orkestratorn läser båda delarna.
 
 use aegis_benchmarking::{
     expected_value, parse_args, sem_wait_with_timeout, SEM_ACK_NAME, SEM_READY_NAME, SHM_NAME,
@@ -146,6 +147,7 @@ fn main() -> io::Result<()> {
         for (j, slot) in shared.iter_mut().enumerate() {
             *slot = expected_value(j);
         }
+        let write_elapsed = start.elapsed();
 
         if unsafe { libc::sem_post(sem_ready) } != 0 {
             let err = io::Error::last_os_error();
@@ -160,15 +162,15 @@ fn main() -> io::Result<()> {
         }
 
         if i > 0 {
-            latencies.push(start.elapsed());
+            latencies.push((start.elapsed(), write_elapsed));
         }
     }
 
     cleanup(&res);
 
     let mut out = io::stdout().lock();
-    for latency in &latencies {
-        writeln!(out, "{}", latency.as_nanos())?;
+    for (total, write) in &latencies {
+        writeln!(out, "{} {}", total.as_nanos(), write.as_nanos())?;
     }
 
     Ok(())

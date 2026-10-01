@@ -3,7 +3,7 @@
 //! hand: ogiltig indata som slinker igenom, och en trasig overforing som
 //! anda rapporteras som lyckad.
 
-use aegis_benchmarking::{SEM_ACK_NAME, SEM_READY_NAME, SHM_NAME};
+use aegis_benchmarking::{parse_sample, SEM_ACK_NAME, SEM_READY_NAME, SHM_NAME};
 use std::ffi::CString;
 use std::io::{BufRead, BufReader};
 use std::process::{Command, Stdio};
@@ -93,9 +93,9 @@ fn shm_vagen_lyckas_med_matchande_argument_och_faller_med_felmatchade() {
             break;
         }
         if !line.trim().is_empty() {
-            line.trim()
-                .parse::<u64>()
-                .unwrap_or_else(|_| panic!("ovantad rad fran Producer: {:?}", line));
+            let sample = parse_sample(&line)
+                .unwrap_or_else(|| panic!("ovantad rad fran Producer: {:?}", line));
+            assert!(sample.write.is_some(), "skrivtid saknas: {:?}", line);
             latensrader += 1;
         }
     }

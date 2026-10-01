@@ -7,7 +7,7 @@ use aegis_benchmarking::run_method;
 use std::io;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
-use std::sync::OnceLock;
+use std::sync::{Mutex, MutexGuard, OnceLock};
 use std::time::{Duration, Instant};
 
 struct Skript {
@@ -64,6 +64,13 @@ fn skript() -> &'static Skript {
     })
 }
 
+/// shm_producer anvander ett fast namn och vagrar starta medan en annan
+/// instans haller det (flock), sa testerna som kor den far inte overlappa.
+fn shm_las() -> MutexGuard<'static, ()> {
+    static LAS: Mutex<()> = Mutex::new(());
+    LAS.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
 #[test]
 fn lyckad_korning_ger_en_latens_per_varv() {
     skript();
@@ -75,7 +82,30 @@ fn lyckad_korning_ger_en_latens_per_varv() {
     )
     .expect("en korrekt korning ska lyckas");
     assert_eq!(latencies.len(), 3);
-    assert!(latencies.iter().all(|l| *l > Duration::ZERO));
+    assert!(latencies.iter().all(|s| s.total > Duration::ZERO));
+    assert!(
+        latencies.iter().all(|s| s.write.is_none()),
+        "TCP-vagen har ingen separat skrivloop att rapportera"
+    );
+}
+
+#[test]
+fn zero_copy_rapporterar_skrivtid_inom_varje_varv() {
+    skript();
+    let _las = shm_las();
+    let samples = run_method(
+        Path::new(env!("CARGO_BIN_EXE_shm_producer")),
+        Path::new(env!("CARGO_BIN_EXE_shm_consumer")),
+        1000,
+        3,
+    )
+    .expect("en korrekt korning ska lyckas");
+    assert_eq!(samples.len(), 3);
+    for s in &samples {
+        let write = s.write.expect("Zero-Copy ska rapportera skrivtid");
+        assert!(write > Duration::ZERO);
+        assert!(write <= s.total, "skrivtiden {:?} > varvet {:?}", write, s.total);
+    }
 }
 
 /// Regressionsskydd for fynd 10: tabellen skrevs tidigare ut med exit 0
@@ -83,6 +113,7 @@ fn lyckad_korning_ger_en_latens_per_varv() {
 #[test]
 fn consumer_som_faller_efter_sista_varvet_kasserar_matningen() {
     let skript = skript();
+    let _las = shm_las();
     let err = run_method(
         Path::new(env!("CARGO_BIN_EXE_shm_producer")),
         &skript.consumer_faller_efter_sista_varvet,
