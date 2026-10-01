@@ -172,6 +172,8 @@ Kört på debug-byggen (overflow-checkar på, användbara stackspår) med `--lea
 | steg 3 `shm_producer` / `shm_consumer` | 0 / 0 | 0 / 0 bytes | 3 (std) / 3 (std) |
 | steg 3 `tcp_producer` / `tcp_consumer` | 0 / 0 | 0 / 0 bytes | 3 (std) / 3 (std) |
 
+**Omkört 2026-10-01** för steg 3 `shm_producer` / `shm_consumer`, efter att Producer fått en tidsstämpel för skrivloopen (commit `9e4bca8`): samma flaggor, 50 varv, 0 / 0 fel, 0 / 0 bytes läckt, 3 / 3 fd vid avslut. Övriga par är oförändrade sedan granskningen.
+
 Att fd-räknaren stannar på 3 (bara stdin/stdout/stderr) bekräftar att `cleanup` faktiskt körs: Producern håller medvetet shm-deskriptorn öppen hela sin livstid för `flock`-låset, och stänger den först i städningen.
 
 ## 15. Negativt resultat: AddressSanitizer rent på alla fyra par
@@ -179,6 +181,8 @@ Att fd-räknaren stannar på 3 (bara stdin/stdout/stderr) bekräftar att `cleanu
 Byggt med `RUSTFLAGS="-Zsanitizer=address"` på nightly, explicit `--target aarch64-unknown-linux-gnu` så att byggskript inte instrumenteras. Inga fynd i något par, med läckdetektering påslagen.
 
 **Positiv kontroll först:** ett rent ASan-resultat är värdelöst om runtimen inte var länkad. En avsiktlig `heap-buffer-overflow` (läsning 64 bytes bortom en `Vec`) byggd på samma sätt gav `ERROR: AddressSanitizer: heap-buffer-overflow` och exit-kod 1 — verktyget var alltså bevisligen aktivt när det sa att koden var ren.
+
+**Omkört 2026-10-01** för shm-paret i steg 3 (rustc 1.101.0-nightly): den positiva kontrollen gav åter `heap-buffer-overflow` och exit 1, och paret körde 50 varv utan en enda rad på stderr.
 
 ASan täcker stack- och global-överskridningar som valgrind missar. Värt att veta om täckningen: varken ASan eller memcheck lägger skyddszoner runt ett `mmap`:at shm-område, så en överskridning *inom* den delade mappningen fångas inte av något av verktygen — den gränsen vaktas i stället av storlekskontrollen (`fstat`) från fynd 3 och av `array_len`-valideringen från fynd 6.
 
