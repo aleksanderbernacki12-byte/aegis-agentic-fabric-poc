@@ -1,0 +1,37 @@
+Start (UTC): 2026-10-01T183722Z
+Commit: 9e4bca8
+rustc 1.98.1 (48a229cea 2026-09-01)
+vCPU: 8
+Värdlast innan containern startade (värdens uptime, 1/5/15 min): 20:37  up 3 days, 18:57, 1 user, load averages: 1.74 1.89 2.45
+
+=== Tak: ren skrivbandbredd (mäts direkt före benchmarken) ===
+=== SOL-referens: ren skrivbandbredd, samma mönster som Producer (denna miljö) ===
+Storlek       Bandbredd
+800 KB       29510.3 MB/s
+10 MB        29209.7 MB/s
+100 MB       23107.8 MB/s
+500 MB       20084.7 MB/s
+
+=== Mätsvit: Zero-Copy mot TCP ===
+=== Aegis Agentic Fabric — Benchmark: Zero-Copy vs TCP över flera payload-storlekar ===
+
+Storlek  Metod                 Avg            p99       Throughput   Snabbare  Skrivandel
+------------------------------------------------------------------------------------------
+[800 KB] Kör Zero-Copy (10000 mätta varv + 1 warm-up)... klar.
+[800 KB] Kör TCP (10000 mätta varv + 1 warm-up)... klar.
+800 KB   Zero-Copy        64.466µs       80.083µs     12409.6 MB/s       1.4x      46.3 %
+         TCP              87.752µs       95.958µs      9116.6 MB/s          -           -
+[10 MB] Kör Zero-Copy (2000 mätta varv + 1 warm-up)... klar.
+[10 MB] Kör TCP (2000 mätta varv + 1 warm-up)... klar.
+10 MB    Zero-Copy       440.877µs     1.064875ms     22682.1 MB/s      12.0x      91.2 %
+         TCP            5.295978ms       6.4985ms      1888.2 MB/s          -           -
+[100 MB] Kör Zero-Copy (200 mätta varv + 1 warm-up)... klar.
+[100 MB] Kör TCP (200 mätta varv + 1 warm-up)... klar.
+100 MB   Zero-Copy      4.424016ms    14.563125ms     22603.9 MB/s      11.9x      98.7 %
+         TCP           52.694106ms    82.618042ms      1897.7 MB/s          -           -
+[500 MB] Kör Zero-Copy (50 mätta varv + 1 warm-up)... klar.
+[500 MB] Kör TCP (50 mätta varv + 1 warm-up)... klar.
+500 MB   Zero-Copy     24.310085ms    81.969833ms     20567.6 MB/s      15.3x      99.5 %
+         TCP          373.054351ms   928.793209ms      1340.3 MB/s          -           -
+
+Värdlast efter (inkluderar mätningens egen last): 20:38  up 3 days, 18:58, 1 user, load averages: 3.74 2.39 2.60

@@ -5,7 +5,7 @@
 
 ## Sammanfattning
 
-Aegis Agentic Fabric-arkitekturen (POSIX-delat minne + `mmap`, se [Steg 1](../steg1-zero-copy-ipc/)) slår en traditionell TCP-baserad överföring (se [Steg 2](../steg2-tcp-baseline/)) med **omkring 1,5x vid 800 KB och 11–12x från 10 MB och uppåt** (medianer över tio körningar, se [mätserien](#upprepad-mätserie-7-körningar-2026-09-20) och [de kompletterande körningarna](#tre-kompletterande-körningar-2026-09-30)). Vid payloads från 10 MB är zero-copy dessutom **inte möjlig att skilja från en ren minnesskrivning** — den ligger på 92–102 % av den uppmätta skrivbandbredden (median över de sju första körningarna), alltså vid sitt eget tak. Fördelen växer fram till omkring 10 MB och planar sedan ut. Under det dominerar handslagets fasta kostnad. Över det dominerar kopieringen: TCP kopierar datan två gånger genom kärnan (user→kernel, kernel→user), zero-copy skriver den en gång, och eftersom båda kostnaderna växer linjärt med datamängden blir kvoten mellan dem ungefär konstant.
+Aegis Agentic Fabric-arkitekturen (POSIX-delat minne + `mmap`, se [Steg 1](../steg1-zero-copy-ipc/)) slår en traditionell TCP-baserad överföring (se [Steg 2](../steg2-tcp-baseline/)) med **omkring 1,5x vid 800 KB och 12–13x från 10 MB och uppåt** (medianer över 17 körningar, se [mätserien](#upprepad-mätserie-7-körningar-2026-09-20), [de kompletterande körningarna](#tre-kompletterande-körningar-2026-09-30) och [skrivandelen](#skrivandel-mätt-i-samma-varv-2026-10-01)). Vid payloads från 100 MB är zero-copy dessutom **inte möjlig att skilja från en ren minnesskrivning**: skrivloopen står för 99–100 % av varvet, mätt i samma varv (91 % vid 10 MB). Det är sitt eget tak. Fördelen växer fram till omkring 10 MB och planar sedan ut. Under det dominerar handslagets fasta kostnad. Över det dominerar kopieringen: TCP kopierar datan två gånger genom kärnan (user→kernel, kernel→user), zero-copy skriver den en gång, och eftersom båda kostnaderna växer linjärt med datamängden blir kvoten mellan dem ungefär konstant.
 
 ## Testmiljö
 
@@ -26,7 +26,8 @@ Aegis Agentic Fabric-arkitekturen (POSIX-delat minne + `mmap`, se [Steg 1](../st
 - **Mätmetod:** varje varv mäts som en fullständig tur-och-retur (`Instant` i Producer-processen: skicka → vänta på 1-byte-kvittens från Consumer). `Instant` är inte portabelt mellan två separata OS-processer, så en tur-och-retur-mätning från en enda process är den korrekta tekniken (samma princip som `ping`).
 - **Warm-up:** ett extra, omätt varv per metod/storlek innan mätningen startar, för att undvika att första skrivningens page faults (färsk `mmap`) snedvrider resultatet — särskilt viktigt vid stora payloads med få varv.
 - **Process-isolering bevarad:** Producer och Consumer körs som riktiga, separata OS-processer för båda metoderna (inte trådar) — annars hade "zero-copy" inte testat något verkligt.
-- **SOL-referens:** en fristående mikrobenchmark (`sol_reference.rs`) som medvetet replikerar exakt samma minnesåtkomstmönster som Producer (beräkna och skriva, inget källminne läses) — en generisk `memcpy`-baserad referens hade undervärderat taket med ~2x eftersom en kopiering både läser och skriver.
+- **SOL-referens:** en fristående mikrobenchmark (`sol_reference.rs`) som medvetet replikerar exakt samma minnesåtkomstmönster som Producer (beräkna och skriva, inget källminne läses) — en generisk `memcpy`-baserad referens hade undervärderat taket med ~2x eftersom en kopiering både läser och skriver. Används sedan 2026-10-01 bara som fristående kontroll.
+- **Skrivandel (sedan 2026-10-01):** Producer tar tid på skrivloopen inuti varje varv. Andelen = median(skrivtid) / median(hela varvet), från samma varv, så taket och överföringen mäts samtidigt.
 
 ## Resultat: Zero-Copy vs TCP (enskild körning, 2026-09-16)
 
@@ -112,17 +113,45 @@ Vid 800 KB är medianen oförändrad, 1,5x, men spannet går nu ner till 0,8x: v
 
 Körning 10 visar också att taket kan mätas helt fel i en störd körning. Det stärker slutsatsen från mätserien att andelen av taket är kvalitativ och inte en procentsats att citera. Andelen per körning sparades inte för körning 1–7, så den medianen kan inte räknas om.
 
+## Skrivandel mätt i samma varv (2026-10-01)
+
+Fynd 18 är åtgärdat i koden (commit `9e4bca8`). Producer tar nu också tid på sin skrivloop inuti varje varv, och skrivandelen är median(skrivtid) / median(hela varvet) över samma varv. Taket och överföringen mäts alltså i samma ögonblick, så en störning slår mot båda och kvoten kan inte gå över 100 %. Den ersätter andelen av `sol_reference`-taket, som mättes i en separat process upp till tio minuter före 500 MB-mätningen. `sol_reference` körs kvar som fristående kontroll.
+
+Sju körningar i följd (körning 11–17), samma container och maskin, rådata i [matningar/](../matningar/):
+
+| Storlek | Skrivandel: median (spann) | Gamla metoden, samma körningar |
+|---|---|---|
+| 800 KB | **45,7 %** (45,2–46,4) | 42–55 % |
+| 10 MB | **91,2 %** (91,0–94,3) | 78–197 % |
+| 100 MB | **98,9 %** (98,5–99,0) | 97–123 % |
+| 500 MB | **99,7 %** (99,5–99,7) | 62–138 % |
+
+Spannet krymper från över 70 procentenheter till under 4. Vid 800 KB tar handslaget, två semaforoperationer och att väcka Consumer, mer än halva varvet. Från 100 MB är varvet i praktiken bara skrivningen. Det som tidigare var en slutsats ur en osäker kvot är nu en direkt mätning.
+
+Den nya andelen går inte att jämföra rakt av med 92–102 % från mätserien 2026-09-20: den mäter skrivloopens andel av varvet, inte bandbredd mot en separat skrivloop.
+
+**Hastighetsfördel över alla 17 körningar** (mäts på samma sätt som förut, så serierna går att slå ihop):
+
+| Storlek | Median (spann) | Körning 11–17 |
+|---|---|---|
+| 800 KB | **1,5x** (0,8–1,8) | 1,5 · 1,4 · 1,5 · 1,4 · 1,4 · 1,5 · 1,5 |
+| 10 MB | **12,0x** (8,3–15,1) | 14,8 · 12,0 · 12,0 · 15,1 · 14,3 · 14,7 · 14,1 |
+| 100 MB | **11,9x** (8,9–14,8) | 13,7 · 11,9 · 9,7 · 8,9 · 12,3 · 14,8 · 12,5 |
+| 500 MB | **13,0x** (7,7–18,9) | 14,2 · 15,3 · 13,0 · 7,7 · 13,1 · 10,2 · 13,1 |
+
+Körning 1–10 finns i tabellerna ovan. Fördelen planar fortfarande ut från 10 MB, nu kring 12–13x. Värdlasten låg på 1,7–5,7 (1 min) under serien; körning 14, med lägst fördel vid 500 MB (7,7x), startade vid 3,8 och slutade vid 5,7.
+
 ## Insikter
 
-1. **Vid små payloads (800 KB) dominerar handslags-overheaden, inte kopieringskostnaden.** Båda metoderna gör en tur-och-retur med jämförbar syscall-kostnad (futex för semaforer, socket-syscalls för TCP), så skillnaden är bara 1,4x och zero-copy utnyttjar bara 42 % av sitt eget SOL-tak. I en störd körning (körning 10) var zero-copy där till och med långsammare än TCP, 0,8x.
-2. **Från 10 MB och uppåt dominerar kopieringen, och fördelen planar ut.** TCP kopierar datan två gånger genom kärnan, zero-copy skriver den en gång (ren minnesskrivning). Båda kostnaderna växer linjärt med datastorleken, så kvoten mellan dem blir ungefär konstant: omkring 11–12x (median över tio körningar: 11,0x, 11,6x och 11,8x vid 10, 100 och 500 MB).
-3. **Zero-copy-mekanismen i sig är nära optimal** (92–102 % av uppmätt SOL vid realistiska storlekar, median över sju körningar) — resterande gap är semaforernas syscall-overhead, inte en arkitektonisk begränsning. Det finns med andra ord inte mycket kvar att vinna på mjukvarusidan inom den här designen; nästa vinst måste komma från att eliminera syscall-overheaden helt (t.ex. busy-polling, io_uring, eller — i linje med nästa fas av projektet — hårdvarunära synkronisering).
+1. **Vid små payloads (800 KB) dominerar handslags-overheaden, inte kopieringskostnaden.** Båda metoderna gör en tur-och-retur med jämförbar syscall-kostnad (futex för semaforer, socket-syscalls för TCP), så skillnaden är bara 1,5x och skrivningen är bara 46 % av zero-copy-varvet; resten är handslaget. I en störd körning (körning 10) var zero-copy där till och med långsammare än TCP, 0,8x.
+2. **Från 10 MB och uppåt dominerar kopieringen, och fördelen planar ut.** TCP kopierar datan två gånger genom kärnan, zero-copy skriver den en gång (ren minnesskrivning). Båda kostnaderna växer linjärt med datastorleken, så kvoten mellan dem blir ungefär konstant: omkring 12–13x (median över 17 körningar: 12,0x, 11,9x och 13,0x vid 10, 100 och 500 MB).
+3. **Zero-copy-mekanismen i sig är nära optimal**: skrivningen är 99–100 % av varvet från 100 MB och 91 % vid 10 MB (median över sju körningar, mätt i samma varv). Resten är semaforernas syscall-overhead, inte en arkitektonisk begränsning. Det finns med andra ord inte mycket kvar att vinna på mjukvarusidan inom den här designen; nästa vinst måste komma från att eliminera syscall-overheaden helt (t.ex. busy-polling, io_uring, eller — i linje med nästa fas av projektet — hårdvarunära synkronisering).
 4. **TCP:s genomströmning planar ut (~2 200–2 300 MB/s) och blir t.o.m. mer instabil vid 500 MB** (p99 mer än dubbelt så hög som snittet) — ett tecken på buffertbegränsningar och schemaläggningsjitter i nätverksstacken som inte finns i den mycket enklare zero-copy-vägen.
 
 ## Kända begränsningar i denna mätning
 
 - **Virtualiserad miljö** (Docker Desktop-VM på Apple Silicon), inte bare-metal målhårdvara — absoluta tal är interna referenspunkter, inte hårdvaruspecifikationer.
-- **Stora variationer mellan körtillfällen** — hastighetsfördelen vid 500 MB varierade mellan 7,8x och 18,9x över tio körningar på samma maskin med oförändrad kod. Enskilda tal från en enskild körning säger därför lite; använd medianerna och ange spannet.
+- **Stora variationer mellan körtillfällen** — hastighetsfördelen vid 500 MB varierade mellan 7,7x och 18,9x över 17 körningar på samma maskin med oförändrad kod. Enskilda tal från en enskild körning säger därför lite; använd medianerna och ange spannet.
 - **p99 vid 500 MB är brusig** (bara 50 mätta varv ger ett osäkert percentil-estimat) — bekräftat tillräckligt för att visa trenden, men bör inte citeras som en exakt tail-latenssiffra.
 - **Loopback-TCP, inte ett verkligt nätverk** — en riktig nätverkslänk (Ethernet/5G) hade adderat ytterligare latens ovanpå kopieringskostnaden, vilket bara hade förstärkt zero-copy-fördelen.
 - **Enkeltrådad, en Producer/Consumer-relation** — inget testat kring samtidiga läsare/skrivare eller flera agenter, vilket blir relevant för en verklig multi-agent-fabric.

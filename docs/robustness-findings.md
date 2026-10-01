@@ -276,7 +276,7 @@ Tre slutsatser:
 
 Serien bekräftade fyndet: hastighetsfördelen vid 500 MB varierade mellan 9,8x och 18,9x över sju körningar med oförändrad kod. Den visade också att medianerna ligger nära de ursprungliga siffrorna (14,1x mot 14,4x), och att zero-copy vid ≥10 MB ligger på 92–102 % av en ren skrivloop — alltså högre än de 85–90 % som tidigare dokumenterats från en enskild körning.
 
-**Inte åtgärdat i koden.** Den naturliga åtgärden är att låta benchmarken själv mäta SOL-taket omväxlande med sina egna körningar och rapportera spridning över flera körningar. Det ändrar metodiken bakom siffror som redan används i whitepaper och presentation, så det är ett beslut som inte ska fattas i förbigående.
+**Åtgärdat 2026-10-01** (commit `9e4bca8`). Producer tar tid på sin skrivloop inuti varje varv, och andelen räknas som median(skrivtid) / median(hela varvet) över samma varv. Taket och överföringen mäts då samtidigt. Över sju körningar låg andelen vid 500 MB på 99,5–99,7 %; den gamla metoden gav 62–138 % i samma körningar. Se [speed-of-light-analysis.md](speed-of-light-analysis.md#skrivandel-mätt-i-samma-varv-2026-10-01). Två nya tester vaktar att Zero-Copy-vägen rapporterar en skrivtid inom varje varv; båda faller när Producer backas till en kolumn.
 
 ## 19. Orkestratorns exit-kodskontroll fick ett automatiskt test
 

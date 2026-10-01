@@ -18,18 +18,18 @@ Zero-copy IPC via delat minne för AI-agent-kommunikation, benchmarkat mot en tr
 
 ## Resultat i korthet
 
-Median med spann inom parentes. Hastighetsfördelen gäller tio körningar. Andelen av skrivbandbredden gäller de sju första, eftersom den inte sparades per körning i den serien:
+Median med spann inom parentes. Hastighetsfördelen gäller 17 körningar. Skrivandelen, alltså hur stor del av zero-copy-varvet som är ren skrivning, mäts i samma varv sedan 2026-10-01 och gäller sju körningar:
 
-| Storlek | Zero-Copy snabbare än TCP | Andel av uppmätt skrivbandbredd |
+| Storlek | Zero-Copy snabbare än TCP | Skrivandel av varvet |
 |---|---|---|
-| 800 KB | 1,5× (0,8–1,8) | 42 % (39–67) |
-| 10 MB | 11,0× (8,3–12,6) | 92 % (88–100) |
-| 100 MB | 11,6× (9,7–13,5) | 99 % (85–124) |
-| 500 MB | 11,8× (7,8–18,9) | 102 % (68–160) |
+| 800 KB | 1,5× (0,8–1,8) | 45,7 % (45,2–46,4) |
+| 10 MB | 12,0× (8,3–15,1) | 91,2 % (91,0–94,3) |
+| 100 MB | 11,9× (8,9–14,8) | 98,9 % (98,5–99,0) |
+| 500 MB | 13,0× (7,7–18,9) | 99,7 % (99,5–99,7) |
 
 Vid 800 KB dominerar handslagets overhead, inte kopieringen; i en störd körning var zero-copy där till och med långsammare än TCP (0,8×). Från 10 MB och uppåt kostar zero-copy ungefär vad det kostar att skriva datan en gång — den ligger vid sitt eget tak, och där finns inget kvar att vinna i user-space.
 
-**Läs spannen, inte medianerna ensamma.** Samma kod på samma maskin gav mellan 7,8× och 18,9× vid 500 MB. Att enskilda körningar hamnar över 100 % av taket visar att referensmätningen inte är exakt nog att citeras som procentsats — slutsatsen är kvalitativ. Full metodik, rådata per körning och begränsningar finns i [docs/speed-of-light-analysis.md](docs/speed-of-light-analysis.md).
+**Läs spannen, inte medianerna ensamma.** Samma kod på samma maskin gav mellan 7,7× och 18,9× vid 500 MB. Skrivandelen är däremot stabil inom några procentenheter, eftersom den mäts i samma varv som överföringen; den tidigare metoden, med taket mätt i en separat process, gav 62–138 % vid 500 MB i samma körningar. Full metodik, rådata per körning och begränsningar finns i [docs/speed-of-light-analysis.md](docs/speed-of-light-analysis.md).
 
 ## Robusthet
 
@@ -41,7 +41,7 @@ Stresstestat i fem omgångar 2026-09-16–18 (se [docs/robustness-findings.md](d
 - **`posix_fallocate` istället för `ftruncate`** — utrymmesbrist i `/dev/shm` (t.ex. standardcontainerns 64 MB) upptäcks vid uppsättningen som `ENOSPC`, istället för som ett `Bus error` mitt i första skrivningen.
 - **Validerade argument** (`checked_mul`) — ett `array_len` vars bytestorlek spiller över `usize` gav tidigare tyst wrappad allokering och fabricerade mätresultat.
 - **Valideringsfel fäller körningen hela vägen** — Consumer avslutar med felkod om datan inte kom fram korrekt (i alla tre steg), och orkestratorn inspekterar barnens exit-status i stället för att bara vänta in dem. Tidigare kunde en körning som larmade om trasig data ändå skriva ut en komplett tabell med exit 0.
-- **21 automatiska tester** — enhetstester för statistiken och anslutningstimeouten, integrationstester som kör de riktiga binärerna som separata processer, och tester av orkestratorn mot avsiktligt felande barnprocesser. De som vaktar en tidigare bugg är verifierade som äkta skydd: de faller när motsvarande fix backas.
+- **28 automatiska tester** — enhetstester för statistiken och anslutningstimeouten, integrationstester som kör de riktiga binärerna som separata processer, och tester av orkestratorn mot avsiktligt felande barnprocesser. De som vaktar en tidigare bugg är verifierade som äkta skydd: de faller när motsvarande fix backas.
 - **Rent under valgrind och AddressSanitizer** — noll fel, noll läckor och inga kvarglömda filbeskrivare i alla sex binärer. ASan verifierades med en positiv kontroll, så det rena resultatet betyder att verktyget tittade, inte att det var avstängt.
 - **Synkroniseringen provocerad** — ~1,5 miljarder elementjämförelser (varje element, varje varv, i en fullvaliderande testkopia) med båda processerna låsta till samma kärna så att Producer avbryts mitt i skrivningen. Inte en enda avvikelse.
 
