@@ -12,6 +12,7 @@ use std::io::{self, BufRead, BufReader};
 use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::path::Path;
 use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -64,6 +65,70 @@ pub unsafe fn sem_wait_with_timeout(sem: *mut libc::sem_t, peer: &str) -> io::Re
             ));
         }
         return Err(err);
+    }
+    Ok(())
+}
+
+/// Hur Producer och Consumer turas om. `Semaphore` är den ursprungliga
+/// vägen (två namngivna POSIX-semaforer, en syscall per signal). `Spin`
+/// låter båda sidor snurra på räknare i det delade minnet i stället, så
+/// handslaget slipper kärnan helt - på bekostnad av en kärna per väntande
+/// sida medan den väntar.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SyncMode {
+    Semaphore,
+    Spin,
+}
+
+impl SyncMode {
+    pub fn from_arg(arg: &str) -> Option<SyncMode> {
+        match arg {
+            "sem" => Some(SyncMode::Semaphore),
+            "spin" => Some(SyncMode::Spin),
+            _ => None,
+        }
+    }
+}
+
+/// I spinläget ligger två räknare först i det delade minnet, var och en på
+/// en egen 128-byteslinje (cache-radens storlek på Apple Silicon; dubbelt
+/// så stor som på x86), så att Producerns och Consumerns skrivningar inte
+/// studsar samma rad mellan kärnorna. Datan börjar efter dem.
+pub const SPIN_READY_OFFSET: usize = 0;
+pub const SPIN_ACK_OFFSET: usize = 128;
+pub const SPIN_DATA_OFFSET: usize = 256;
+pub const SPIN_HEADER_BYTES: usize = SPIN_DATA_OFFSET;
+const _: () = assert!(SPIN_ACK_OFFSET + 8 <= SPIN_DATA_OFFSET);
+const _: () = assert!(SPIN_DATA_OFFSET.is_multiple_of(std::mem::align_of::<f64>()));
+
+/// Storleken på det delade minnet, eller `None` om den spiller över usize.
+pub fn shm_size(array_len: usize, mode: SyncMode) -> Option<usize> {
+    let data = array_len.checked_mul(std::mem::size_of::<f64>())?;
+    match mode {
+        SyncMode::Semaphore => Some(data),
+        SyncMode::Spin => data.checked_add(SPIN_HEADER_BYTES),
+    }
+}
+
+/// Snurrar tills `counter` når `target`, med samma slags tidsgräns som
+/// semaforvägen: en motpart som dött eller frusit ska ge ett fel, inte en
+/// process som snurrar för evigt. Klockan läses bara var 1024:e varv,
+/// eftersom själva läsningen annars blir en betydande del av väntan.
+pub fn spin_wait(counter: &AtomicU64, target: u64, timeout: Duration, peer: &str) -> io::Result<()> {
+    let deadline = Instant::now() + timeout;
+    let mut spins: u32 = 0;
+    while counter.load(Ordering::Acquire) != target {
+        std::hint::spin_loop();
+        spins = spins.wrapping_add(1);
+        if spins.is_multiple_of(1024) && Instant::now() >= deadline {
+            return Err(io::Error::new(
+                io::ErrorKind::TimedOut,
+                format!(
+                    "Timeout efter {:?}: {} svarade inte - kraschad eller för långsam?",
+                    timeout, peer
+                ),
+            ));
+        }
     }
     Ok(())
 }
@@ -130,6 +195,33 @@ pub fn parse_args() -> (usize, usize) {
         eprintln!("Användning: {} <array_len> <iterations>", args[0]);
         std::process::exit(1);
     }
+    parse_sizes(&args)
+}
+
+/// Som `parse_args`, plus ett valfritt synkläge (`sem` eller `spin`,
+/// standard `sem`) för shm-binärerna.
+pub fn parse_shm_args() -> (usize, usize, SyncMode) {
+    let args: Vec<String> = std::env::args().collect();
+    if args.len() != 3 && args.len() != 4 {
+        eprintln!("Användning: {} <array_len> <iterations> [sem|spin]", args[0]);
+        std::process::exit(1);
+    }
+    let (array_len, iterations) = parse_sizes(&args);
+    let mode = match args.get(3) {
+        None => SyncMode::Semaphore,
+        Some(raw) => SyncMode::from_arg(raw).unwrap_or_else(|| {
+            eprintln!("[fel] synkläget måste vara sem eller spin (fick {:?}).", raw);
+            std::process::exit(1);
+        }),
+    };
+    if shm_size(array_len, mode).is_none() {
+        eprintln!("[fel] array_len {} ger ett delat minne som spiller över usize.", array_len);
+        std::process::exit(1);
+    }
+    (array_len, iterations, mode)
+}
+
+fn parse_sizes(args: &[String]) -> (usize, usize) {
     // Rå panic här skulle ställa sig underligt bredvid de tydliga
     // felmeddelandena strax nedan - all ogiltig indata rapporteras likadant.
     let parse = |raw: &str, name: &str| -> usize {
@@ -286,6 +378,7 @@ pub fn run_method(
     consumer_path: &Path,
     array_len: usize,
     iterations: usize,
+    extra_args: &[&str],
 ) -> io::Result<Vec<Sample>> {
     let producer_bin = binary_name(producer_path);
     let consumer_bin = binary_name(consumer_path);
@@ -293,6 +386,7 @@ pub fn run_method(
     let mut producer = Command::new(producer_path)
         .arg(array_len.to_string())
         .arg(iterations.to_string())
+        .args(extra_args)
         .stdout(Stdio::piped())
         .spawn()?;
     let mut producer_stdout = BufReader::new(producer.stdout.take().expect("stdout saknas"));
@@ -315,6 +409,7 @@ pub fn run_method(
     let mut consumer = Command::new(consumer_path)
         .arg(array_len.to_string())
         .arg(iterations.to_string())
+        .args(extra_args)
         .stdout(Stdio::null())
         .spawn()?;
 
@@ -470,6 +565,44 @@ mod tests {
     fn skrivandel_saknas_utan_skrivtider() {
         assert_eq!(write_share(&[sample(100, None)]), None);
         assert_eq!(write_share(&[]), None);
+    }
+
+    #[test]
+    fn synklaget_tolkas_fran_argument() {
+        assert_eq!(SyncMode::from_arg("sem"), Some(SyncMode::Semaphore));
+        assert_eq!(SyncMode::from_arg("spin"), Some(SyncMode::Spin));
+        assert_eq!(SyncMode::from_arg("futex"), None);
+    }
+
+    #[test]
+    fn spinlaget_lagger_raknarna_fore_datan() {
+        assert_eq!(shm_size(10, SyncMode::Semaphore), Some(80));
+        assert_eq!(shm_size(10, SyncMode::Spin), Some(80 + SPIN_HEADER_BYTES));
+        // Spinlagets extra bytes far inte heller spilla over usize.
+        assert_eq!(shm_size(usize::MAX / 8, SyncMode::Spin), None);
+    }
+
+    #[test]
+    fn spinvantan_slapps_nar_motparten_raknar_upp() {
+        let counter = std::sync::Arc::new(AtomicU64::new(0));
+        let writer = std::sync::Arc::clone(&counter);
+        thread::spawn(move || {
+            thread::sleep(Duration::from_millis(20));
+            writer.store(1, Ordering::Release);
+        });
+        spin_wait(&counter, 1, Duration::from_secs(5), "Producer")
+            .expect("vantan ska slappas nar raknaren nar malet");
+    }
+
+    #[test]
+    fn spinvantan_ger_upp_efter_tidsgransen() {
+        let counter = AtomicU64::new(0);
+        let start = Instant::now();
+        let err = spin_wait(&counter, 1, Duration::from_millis(200), "Producer")
+            .expect_err("en motpart som aldrig svarar ska ge timeout");
+        assert_eq!(err.kind(), io::ErrorKind::TimedOut);
+        assert!(start.elapsed() >= Duration::from_millis(200));
+        assert!(err.to_string().contains("Producer"), "felet ska namnge motparten: {}", err);
     }
 
     #[test]

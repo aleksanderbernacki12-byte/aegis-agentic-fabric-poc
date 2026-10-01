@@ -79,6 +79,7 @@ fn lyckad_korning_ger_en_latens_per_varv() {
         Path::new(env!("CARGO_BIN_EXE_tcp_consumer")),
         1000,
         3,
+        &[],
     )
     .expect("en korrekt korning ska lyckas");
     assert_eq!(latencies.len(), 3);
@@ -98,6 +99,7 @@ fn zero_copy_rapporterar_skrivtid_inom_varje_varv() {
         Path::new(env!("CARGO_BIN_EXE_shm_consumer")),
         1000,
         3,
+        &[],
     )
     .expect("en korrekt korning ska lyckas");
     assert_eq!(samples.len(), 3);
@@ -111,6 +113,25 @@ fn zero_copy_rapporterar_skrivtid_inom_varje_varv() {
 /// Regressionsskydd for fynd 10: tabellen skrevs tidigare ut med exit 0
 /// trots att Consumer larmat.
 #[test]
+fn zero_copy_med_spinlage_rapporterar_skrivtid_inom_varje_varv() {
+    skript();
+    let _las = shm_las();
+    let samples = run_method(
+        Path::new(env!("CARGO_BIN_EXE_shm_producer")),
+        Path::new(env!("CARGO_BIN_EXE_shm_consumer")),
+        1000,
+        3,
+        &["spin"],
+    )
+    .expect("en korrekt korning i spinlage ska lyckas");
+    assert_eq!(samples.len(), 3);
+    for s in &samples {
+        let write = s.write.expect("spinlaget ska ocksa rapportera skrivtid");
+        assert!(write <= s.total, "skrivtiden {:?} > varvet {:?}", write, s.total);
+    }
+}
+
+#[test]
 fn consumer_som_faller_efter_sista_varvet_kasserar_matningen() {
     let skript = skript();
     let _las = shm_las();
@@ -119,6 +140,7 @@ fn consumer_som_faller_efter_sista_varvet_kasserar_matningen() {
         &skript.consumer_faller_efter_sista_varvet,
         1000,
         3,
+        &[],
     )
     .expect_err("en Consumer med felkod ska falla hela korningen, inte ge matvarden");
 
@@ -134,7 +156,7 @@ fn consumer_som_faller_efter_sista_varvet_kasserar_matningen() {
 #[test]
 fn producer_som_dor_mitt_i_matningen_ger_fel() {
     let skript = skript();
-    let err = run_method(&skript.producer_dor_efter_ready, &skript.consumer_gor_ingenting, 1000, 3)
+    let err = run_method(&skript.producer_dor_efter_ready, &skript.consumer_gor_ingenting, 1000, 3, &[])
         .expect_err("en Producer som dor ska ge fel");
     assert_eq!(err.kind(), io::ErrorKind::UnexpectedEof, "ovantat fel: {}", err);
 }
@@ -143,7 +165,7 @@ fn producer_som_dor_mitt_i_matningen_ger_fel() {
 fn producer_utan_ready_ger_fel_och_lamnas_inte_kvar() {
     let skript = skript();
     let start = Instant::now();
-    let err = run_method(&skript.producer_utan_ready, &skript.consumer_gor_ingenting, 1000, 3)
+    let err = run_method(&skript.producer_utan_ready, &skript.consumer_gor_ingenting, 1000, 3, &[])
         .expect_err("en Producer utan READY ska ge fel, inte panik");
 
     assert_eq!(err.kind(), io::ErrorKind::InvalidData, "ovantat fel: {}", err);

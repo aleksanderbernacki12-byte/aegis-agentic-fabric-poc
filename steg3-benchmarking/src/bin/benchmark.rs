@@ -5,7 +5,9 @@
 //! latenser och skriver ut en jämförande tabell. Skrivandelen är
 //! Zero-Copy-varvets skrivloop som andel av hela varvet, mätt i samma varv
 //! (median mot median): hur nära taket - en ren skrivning - överföringen
-//! ligger.
+//! ligger. "ZC spin" är samma zero-copy-väg med handslaget gjort via
+//! räknare i det delade minnet i stället för semaforer; båda jämförs mot
+//! samma TCP-körning.
 
 use aegis_benchmarking::{compute_stats, payload_sizes, run_method, write_share, Sample, Stats};
 use std::io::{self, Write};
@@ -71,9 +73,26 @@ fn main() -> io::Result<()> {
             &sibling_binary("shm_consumer"),
             size.array_len,
             size.iterations,
+            &[],
         )?;
         let shm_stats = compute_stats(&mut totals(&shm_samples), bytes_per_iteration);
         let shm_share = write_share(&shm_samples);
+        println!("klar.");
+
+        print!(
+            "[{}] Kör ZC spin ({} mätta varv + 1 warm-up)... ",
+            size.label, size.iterations
+        );
+        io::stdout().flush()?;
+        let spin_samples = run_method(
+            &sibling_binary("shm_producer"),
+            &sibling_binary("shm_consumer"),
+            size.array_len,
+            size.iterations,
+            &["spin"],
+        )?;
+        let spin_stats = compute_stats(&mut totals(&spin_samples), bytes_per_iteration);
+        let spin_share = write_share(&spin_samples);
         println!("klar.");
 
         print!(
@@ -86,13 +105,15 @@ fn main() -> io::Result<()> {
             &sibling_binary("tcp_consumer"),
             size.array_len,
             size.iterations,
+            &[],
         )?;
         let tcp_stats = compute_stats(&mut totals(&tcp_samples), bytes_per_iteration);
         println!("klar.");
 
-        let speedup = tcp_stats.average.as_secs_f64() / shm_stats.average.as_secs_f64();
+        let speedup_over_tcp = |stats: &Stats| tcp_stats.average.as_secs_f64() / stats.average.as_secs_f64();
 
-        print_row(size.label, "Zero-Copy", &shm_stats, Some(speedup), shm_share);
+        print_row(size.label, "Zero-Copy", &shm_stats, Some(speedup_over_tcp(&shm_stats)), shm_share);
+        print_row("", "ZC spin", &spin_stats, Some(speedup_over_tcp(&spin_stats)), spin_share);
         print_row("", "TCP", &tcp_stats, None, None);
     }
 

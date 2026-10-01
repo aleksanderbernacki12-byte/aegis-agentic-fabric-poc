@@ -4,7 +4,9 @@
 //! sidor för det färska mmap-blocket så page faults inte snedvrider de
 //! riktiga mätningarna, särskilt viktigt vid stora payloads med få varv).
 //! Varje mätt varv: skriv data -> sem_post (redo) -> sem_wait (ack), med
-//! en absolut timeout på väntan (se `sem_wait_with_timeout`).
+//! en absolut timeout på väntan (se `sem_wait_with_timeout`). Med ett
+//! tredje argument `spin` görs samma handslag i stället via två räknare
+//! först i det delade minnet, utan syscalls (se `SyncMode`).
 //!
 //! Skriver "READY" till stdout när uppsättningen är klar, och skriver
 //! sedan ut alla uppmätta varv när loopen är klar, ett per rad: hela
@@ -12,16 +14,20 @@
 //! (`<total> <skriv>`) - benchmark-orkestratorn läser båda delarna.
 
 use aegis_benchmarking::{
-    expected_value, parse_args, sem_wait_with_timeout, SEM_ACK_NAME, SEM_READY_NAME, SHM_NAME,
+    expected_value, parse_shm_args, sem_wait_with_timeout, spin_wait, SyncMode, SEM_ACK_NAME,
+    SEM_READY_NAME, SEM_TIMEOUT_SECS, SHM_NAME, SPIN_ACK_OFFSET, SPIN_DATA_OFFSET,
+    SPIN_READY_OFFSET,
 };
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::ffi::CString;
 use std::io::{self, Write};
 use std::ptr;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 fn main() -> io::Result<()> {
-    let (array_len, iterations) = parse_args();
-    let shm_size = array_len * std::mem::size_of::<f64>();
+    let (array_len, iterations, mode) = parse_shm_args();
+    let shm_size =
+        aegis_benchmarking::shm_size(array_len, mode).expect("kontrollerat i parse_shm_args");
 
     let shm_name = CString::new(SHM_NAME).unwrap();
     let sem_ready_name = CString::new(SEM_READY_NAME).unwrap();
@@ -102,22 +108,14 @@ fn main() -> io::Result<()> {
         libc::sem_unlink(sem_ready_name.as_ptr());
         libc::sem_unlink(sem_ack_name.as_ptr());
     }
-    let sem_ready = unsafe {
-        libc::sem_open(
-            sem_ready_name.as_ptr(),
-            libc::O_CREAT | libc::O_EXCL,
-            0o600u32,
-            0u32,
-        )
+    let open_semaphore = |name: &CString| match mode {
+        SyncMode::Semaphore => unsafe {
+            libc::sem_open(name.as_ptr(), libc::O_CREAT | libc::O_EXCL, 0o600u32, 0u32)
+        },
+        SyncMode::Spin => ptr::null_mut(),
     };
-    let sem_ack = unsafe {
-        libc::sem_open(
-            sem_ack_name.as_ptr(),
-            libc::O_CREAT | libc::O_EXCL,
-            0o600u32,
-            0u32,
-        )
-    };
+    let sem_ready = open_semaphore(&sem_ready_name);
+    let sem_ack = open_semaphore(&sem_ack_name);
     let res = ShmResources {
         fd,
         addr,
@@ -129,13 +127,33 @@ fn main() -> io::Result<()> {
         sem_ack_name: &sem_ack_name,
     };
 
-    if sem_ready.is_null() || sem_ack.is_null() {
+    if mode == SyncMode::Semaphore && (sem_ready.is_null() || sem_ack.is_null()) {
         let err = io::Error::last_os_error();
         cleanup(&res);
         return Err(err);
     }
 
-    let shared = unsafe { std::slice::from_raw_parts_mut(addr as *mut f64, array_len) };
+    let base = addr as *mut u8;
+    // Räknarna nollställs innan READY: efter en krasch kan /dev/shm ha
+    // kvar en tidigare körnings värden, och Consumer får inte läsa dem som
+    // "data redo".
+    let counters = match mode {
+        SyncMode::Spin => unsafe {
+            let ready = &*(base.add(SPIN_READY_OFFSET) as *const AtomicU64);
+            let ack = &*(base.add(SPIN_ACK_OFFSET) as *const AtomicU64);
+            ready.store(0, Ordering::Release);
+            ack.store(0, Ordering::Release);
+            Some((ready, ack))
+        },
+        SyncMode::Semaphore => None,
+    };
+    let data_offset = match mode {
+        SyncMode::Spin => SPIN_DATA_OFFSET,
+        SyncMode::Semaphore => 0,
+    };
+    let shared =
+        unsafe { std::slice::from_raw_parts_mut(base.add(data_offset) as *mut f64, array_len) };
+    let spin_timeout = Duration::from_secs(SEM_TIMEOUT_SECS as u64);
 
     println!("READY");
     io::stdout().flush()?;
@@ -149,13 +167,21 @@ fn main() -> io::Result<()> {
         }
         let write_elapsed = start.elapsed();
 
-        if unsafe { libc::sem_post(sem_ready) } != 0 {
-            let err = io::Error::last_os_error();
-            cleanup(&res);
-            return Err(err);
-        }
-
-        if let Err(err) = unsafe { sem_wait_with_timeout(sem_ack, "Consumer") } {
+        let handshake = match counters {
+            Some((ready, ack)) => {
+                let round = i as u64 + 1;
+                ready.store(round, Ordering::Release);
+                spin_wait(ack, round, spin_timeout, "Consumer")
+            }
+            None => {
+                if unsafe { libc::sem_post(sem_ready) } != 0 {
+                    Err(io::Error::last_os_error())
+                } else {
+                    unsafe { sem_wait_with_timeout(sem_ack, "Consumer") }
+                }
+            }
+        };
+        if let Err(err) = handshake {
             eprintln!("[Producer] {}", err);
             cleanup(&res);
             return Err(err);
